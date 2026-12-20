@@ -375,8 +375,14 @@ fn action_button(ui:&mut egui::Ui,label:&str)->bool {
         .fill(CYAN).corner_radius(CornerRadius::same(9))).clicked()
 }
 
+fn cubic_point(a:Pos2,b:Pos2,c:Pos2,d:Pos2,t:f32)->Pos2 {
+    let u=1.0-t;
+    Pos2::new(u*u*u*a.x+3.0*u*u*t*b.x+3.0*u*t*t*c.x+t*t*t*d.x,
+        u*u*u*a.y+3.0*u*u*t*b.y+3.0*u*t*t*c.y+t*t*t*d.y)
+}
+
 fn draw_flow(ui: &mut egui::Ui, data: &EnergyData) {
-    let ctx=ui.ctx().clone();ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    let ctx=ui.ctx().clone();ctx.request_repaint_after(std::time::Duration::from_millis(40));
     let phase=ctx.input(|input|input.time);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 345.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -399,20 +405,36 @@ fn draw_flow(ui: &mut egui::Ui, data: &EnergyData) {
             let target = points[2].0;
             let reverse=(index==0 && grid_export>grid)||(index==3 && battery_in>battery_out);
             let (origin,destination)=if reverse {(target,*pos)}else{(*pos,target)};
-            let from = Pos2::new(origin.x + (destination.x-origin.x)*0.20, origin.y + (destination.y-origin.y)*0.20);
-            let to = Pos2::new(origin.x + (destination.x-origin.x)*0.80, origin.y + (destination.y-origin.y)*0.80);
-            painter.line_segment([from, to], Stroke::new(2.0_f32, color.gamma_multiply(0.72)));
-            let direction = (to-from).normalized();
-            let tip = to + direction*12.0;
-            painter.line_segment([to, tip], Stroke::new(2.0_f32, *color));
-            painter.line_segment([tip, tip-direction*6.0+Vec2::new(-direction.y,direction.x)*5.0], Stroke::new(2.0_f32,*color));
-            painter.line_segment([tip, tip-direction*6.0-Vec2::new(-direction.y,direction.x)*5.0], Stroke::new(2.0_f32,*color));
-            for particle in 0..3 {
-                let progress=(phase*0.30+particle as f64/3.0).fract() as f32;
-                let point=from+(to-from)*progress;
-                painter.circle_filled(point,3.8,*color);
-                painter.circle_stroke(point,5.6,Stroke::new(1.0_f32,PANEL));
+            let direction=(destination-origin).normalized();
+            let normal=Vec2::new(-direction.y,direction.x);
+            let source_radius=if index==2 {53.0}else{45.0};
+            let start=origin+direction*(source_radius+5.0);
+            let end=destination-direction*(53.0+5.0);
+            let delta=end-start;
+            let bow=match index {0=>-10.0,1=>10.0,_=>-10.0};
+            let c1=start+delta*0.32+normal*bow;
+            let c2=start+delta*0.68+normal*bow;
+            let route=(0..=48).map(|step|cubic_point(start,c1,c2,end,step as f32/48.0)).collect::<Vec<_>>();
+            painter.add(egui::Shape::line(route.clone(),Stroke::new(1.4_f32,color.gamma_multiply(0.22))));
+
+            let progress=(phase*0.17+index as f64*0.19).fract() as f32;
+            let trail_len=0.19_f32;
+            let trail_start=(progress-trail_len).max(0.0);
+            let trail=(0..=12).map(|step|{
+                let t=trail_start+(progress-trail_start)*step as f32/12.0;
+                cubic_point(start,c1,c2,end,t)
+            }).collect::<Vec<_>>();
+            painter.add(egui::Shape::line(trail.clone(),Stroke::new(7.0_f32,color.gamma_multiply(0.10))));
+            for segment in 0..trail.len()-1 {
+                let alpha=45+segment as u8*13;
+                painter.line_segment([trail[segment],trail[segment+1]],Stroke::new(1.5_f32,Color32::from_rgba_unmultiplied(color.r(),color.g(),color.b(),alpha)));
             }
+            let tip=cubic_point(start,c1,c2,end,progress);
+            painter.circle_filled(tip,2.1,*color);
+            let tangent=(cubic_point(start,c1,c2,end,(progress+0.01).fract())-tip).normalized();
+            let wing=Vec2::new(-tangent.y,tangent.x)*3.2;
+            painter.line_segment([tip-tangent*5.5-wing,tip],Stroke::new(1.2_f32,*color));
+            painter.line_segment([tip-tangent*5.5+wing,tip],Stroke::new(1.2_f32,*color));
         }
     }
     for (index, (pos, label, value, color)) in points.iter().enumerate() {
