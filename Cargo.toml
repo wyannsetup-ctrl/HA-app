@@ -1,0 +1,18 @@
+[package]
+name = "maisonflux"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = { version = "0.31", features = ["persistence"] }
+keyring = { version = "3", features = ["windows-native"] }
+chrono = { version = "0.4", features = ["clock"] }
+tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
+reqwest = { version = "0.12", features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+winres = "0.1"
+

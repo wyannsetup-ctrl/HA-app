@@ -1,0 +1,765 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use chrono::{Datelike, Local, SecondsFormat, TimeZone, Timelike};
+use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::{BTreeMap,HashMap}, fs, net::TcpStream, path::PathBuf, sync::Arc};
+use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
+
+const KEYRING_SERVICE: &str = "maison-ha";
+const KEYRING_USER: &str = "home-assistant-token";
+const BG: Color32 = Color32::from_rgb(245, 243, 237);
+const PANEL: Color32 = Color32::from_rgb(255, 254, 251);
+const PANEL_ALT: Color32 = Color32::from_rgb(233, 235, 228);
+const TEXT: Color32 = Color32::from_rgb(28, 43, 40);
+const MUTED: Color32 = Color32::from_rgb(106, 122, 116);
+const ORANGE: Color32 = Color32::from_rgb(226, 145, 57);
+const CYAN: Color32 = Color32::from_rgb(38, 151, 127);
+const BLUE: Color32 = Color32::from_rgb(72, 124, 177);
+const PURPLE: Color32 = Color32::from_rgb(139, 111, 181);
+const PINK: Color32 = Color32::from_rgb(204, 103, 128);
+
+#[derive(Serialize, Deserialize, Default)]
+struct Settings {
+    #[serde(default)] url: String,
+    #[serde(default)] servers: Vec<ServerProfile>,
+    #[serde(default)] active_server: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+struct ServerProfile { name: String, url: String }
+
+#[derive(Default, Clone)]
+struct EnergyData {
+    preferences: Value,
+    info: Value,
+    statistics: Value,
+    power_statistics: Value,
+    live: HashMap<String, Value>,
+    devices: Vec<Value>,
+    refreshed: String,
+    period_start: i64,
+    period_end: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab { Overview, Electricity, Now, Devices, Settings }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnergyRange { Today, Yesterday, Week }
+
+impl EnergyRange {
+    fn label(self)->&'static str {match self {Self::Today=>"Aujourd’hui",Self::Yesterday=>"Hier",Self::Week=>"7 jours"}}
+}
+
+struct HomeApp {
+    url: String,
+    token: String,
+    message: String,
+    connected: bool,
+    data: EnergyData,
+    tab: Tab,
+    devices: Vec<Value>,
+    device_filter: String,
+    device_message: String,
+    range: EnergyRange,
+    servers: Vec<ServerProfile>,
+    server_name: String,
+    server_name_input: String,
+}
+
+fn settings_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|path| PathBuf::from(path).join("maison-ha").join("config.json"))
+}
+
+fn load_settings() -> Settings {
+    settings_path().and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+fn token_account(url: &str) -> String { format!("home-assistant:{}", url.trim().trim_end_matches('/')) }
+
+fn load_token(url: &str) -> Option<String> { keyring::Entry::new(KEYRING_SERVICE,&token_account(url)).and_then(|entry|entry.get_password()).ok() }
+
+fn save_settings(url: &str, token: &str, servers: &[ServerProfile]) -> Result<(), String> {
+    let path = settings_path().ok_or("Dossier de configuration Windows introuvable.")?;
+    fs::create_dir_all(path.parent().ok_or("Chemin de configuration invalide.")?).map_err(|e| e.to_string())?;
+    let settings=Settings {url:url.into(),servers:servers.to_vec(),active_server:url.into()};
+    fs::write(path, serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &token_account(url)).map_err(|e| e.to_string())?;
+    if token.trim().is_empty() { let _ = entry.delete_credential(); } else { entry.set_password(token.trim()).map_err(|e| e.to_string())?; }
+    Ok(())
+}
+
+fn connect_ws(url: &str, token: &str) -> Result<(WebSocket<MaybeTlsStream<TcpStream>>, u64), String> {
+    let ws_url = url.trim().trim_end_matches('/')
+        .replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
+    let (mut socket, _) = tungstenite::connect(format!("{ws_url}/api/websocket"))
+        .map_err(|e| format!("WebSocket : {e}"))?;
+    let first = socket.read().map_err(|e| e.to_string())?;
+    let first: Value = serde_json::from_str(first.to_text().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if first["type"] != "auth_required" { return Err("Réponse d’authentification Home Assistant inattendue.".into()); }
+    socket.send(Message::Text(json!({"type":"auth", "access_token":token}).to_string().into())).map_err(|e| e.to_string())?;
+    let auth: Value = serde_json::from_str(socket.read().map_err(|e| e.to_string())?.to_text().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if auth["type"] != "auth_ok" { return Err("Jeton refusé par Home Assistant.".into()); }
+    Ok((socket, 1))
+}
+
+fn ws_call(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>, id: &mut u64, command: Value) -> Result<Value, String> {
+    let request_id = *id;
+    *id += 1;
+    let mut request = command.as_object().cloned().ok_or("Commande WebSocket invalide.")?;
+    request.insert("id".into(), json!(request_id));
+    socket.send(Message::Text(Value::Object(request).to_string().into())).map_err(|e| e.to_string())?;
+    loop {
+        let message = socket.read().map_err(|e| e.to_string())?;
+        if !message.is_text() { continue; }
+        let response: Value = serde_json::from_str(message.to_text().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        if response["id"].as_u64() != Some(request_id) { continue; }
+        if response["success"] == false {
+            return Err(response["error"]["message"].as_str().unwrap_or("La commande Home Assistant a échoué.").to_string());
+        }
+        return Ok(response["result"].clone());
+    }
+}
+
+fn collect_stat_ids(value: &Value, key: Option<&str>, energy: &mut Vec<String>, power: &mut Vec<String>, live: &mut Vec<String>) {
+    match value {
+        Value::Object(object) => for (k, v) in object { collect_stat_ids(v, Some(k), energy, power, live); },
+        Value::Array(values) => for value in values { collect_stat_ids(value, key, energy, power, live); },
+        Value::String(id) => match key.unwrap_or("") {
+            "stat_energy_from" | "stat_energy_to" | "stat_consumption" | "stat_cost" | "stat_compensation" => energy.push(id.clone()),
+            "stat_rate" => { power.push(id.clone()); live.push(id.clone()); },
+            "stat_soc" => live.push(id.clone()),
+            _ => {},
+        },
+        _ => {},
+    }
+}
+
+fn load_energy_data(url: &str, token: &str, range: EnergyRange) -> Result<EnergyData, String> {
+    let (mut socket, mut id) = connect_ws(url, token)?;
+    let prefs = ws_call(&mut socket, &mut id, json!({"type":"energy/get_prefs"}))?;
+    let info = ws_call(&mut socket, &mut id, json!({"type":"energy/info"}))?;
+    let mut energy_ids = Vec::new();
+    let mut power_ids = Vec::new();
+    let mut live_ids = Vec::new();
+    collect_stat_ids(&prefs, None, &mut energy_ids, &mut power_ids, &mut live_ids);
+    for map_name in ["cost_sensors", "fixed_cost_sensors"] {
+        if let Some(map)=info[map_name].as_object() {energy_ids.extend(map.values().filter_map(Value::as_str).map(str::to_owned));}
+    }
+    if let Some(fixed_costs)=prefs["fixed_costs"].as_array() {
+        for fixed_cost in fixed_costs {
+            if let Some(id)=info["fixed_cost_sensors"][fixed_cost["id"].as_str().unwrap_or("")].as_str() {energy_ids.push(id.to_owned());}
+        }
+    }
+    energy_ids.sort(); energy_ids.dedup(); power_ids.sort(); power_ids.dedup(); live_ids.sort(); live_ids.dedup();
+
+    let now = Local::now();
+    let today=now.date_naive();
+    let start_date=match range {EnergyRange::Today=>today,EnergyRange::Yesterday=>today.pred_opt().unwrap_or(today),EnergyRange::Week=>today-chrono::Days::new(6)};
+    let start = start_date.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local).single().unwrap();
+    let end=if range==EnergyRange::Yesterday {today.and_hms_opt(0,0,0).unwrap().and_local_timezone(Local).single().unwrap()} else {now};
+    let start_text = start.to_rfc3339_opts(SecondsFormat::Secs, false);
+    let end_text = end.to_rfc3339_opts(SecondsFormat::Secs, false);
+    let stats = if energy_ids.is_empty() { json!({}) } else {
+        ws_call(&mut socket, &mut id, json!({
+            "type":"recorder/statistics_during_period", "start_time":start_text.clone(),
+            "end_time":end_text.clone(), "statistic_ids":energy_ids, "period":"hour",
+            "units":{"energy":"kWh"}, "types":["change"]
+        }))?
+    };
+    let power_stats = if power_ids.is_empty() { json!({}) } else {
+        ws_call(&mut socket, &mut id, json!({
+            "type":"recorder/statistics_during_period", "start_time":start_text,
+            "end_time":end_text, "statistic_ids":power_ids, "period":"5minute",
+            "units":{"power":"kW"}, "types":["mean"]
+        }))?
+    };
+    let _ = socket.close(None);
+
+    let client = reqwest::blocking::Client::new();
+    let mut live = HashMap::new();
+    for stat_id in live_ids {
+        if stat_id.contains('.') {
+            if let Ok(value) = client.get(format!("{}/api/states/{}", url.trim_end_matches('/'), stat_id))
+                .bearer_auth(token).send().and_then(reqwest::blocking::Response::error_for_status)
+                .and_then(|response| response.json::<Value>()) {
+                live.insert(stat_id, value);
+            }
+        }
+    }
+    let devices=client.get(format!("{}/api/states",url.trim_end_matches('/'))).bearer_auth(token)
+        .send().and_then(reqwest::blocking::Response::error_for_status)
+        .and_then(|response|response.json::<Vec<Value>>()).unwrap_or_default()
+        .into_iter().filter(|entity|matches!(entity["entity_id"].as_str().unwrap_or("").split('.').next().unwrap_or(""),
+            "light"|"switch"|"cover"|"fan"|"climate"|"lock"|"media_player"|"vacuum")).collect();
+    Ok(EnergyData { preferences: prefs, info, statistics: stats, power_statistics: power_stats, live, devices, refreshed: now.format("%H:%M").to_string(), period_start:start.timestamp(), period_end:end.timestamp() })
+}
+
+fn source_values(data: &EnergyData, source_type: &str, field: &str) -> Vec<(String, f64)> {
+    data.preferences["energy_sources"].as_array().into_iter().flatten()
+        .filter(|source| source["type"] == source_type)
+        .filter_map(|source| {
+            let id = source[field].as_str()?;
+            let sum = data.statistics[id].as_array()?.iter().filter_map(|row| row["change"].as_f64()).sum::<f64>();
+            Some((source["name"].as_str().unwrap_or(source_type).to_string(), sum))
+        }).collect()
+}
+
+fn energy_sum(data: &EnergyData, source_type: &str, field: &str) -> f64 {
+    let value=source_values(data, source_type, field).iter().map(|(_, v)| *v).sum::<f64>();
+    if value.abs()<0.005 {0.0} else {value}
+}
+
+fn number(value: &Value) -> Option<f64> {
+    value.as_f64().or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+}
+
+fn money(data: &EnergyData) -> Option<f64> {
+    let grid = data.preferences["energy_sources"].as_array()?.iter().filter(|s| s["type"] == "grid").collect::<Vec<_>>();
+    let mut sum = 0.0; let mut found = false;
+    for source in grid {
+        for (field,energy_field,negative) in [("stat_cost","stat_energy_from",false),("stat_compensation","stat_energy_to",true)] {
+            let id=source[field].as_str().or_else(||source[energy_field].as_str().and_then(|energy_id|data.info["cost_sensors"][energy_id].as_str()));
+            if let Some(id) = id {
+                let value = data.statistics[id].as_array().into_iter().flatten().filter_map(|row| row["change"].as_f64()).sum::<f64>();
+                if data.statistics[id].as_array().is_some_and(|rows|!rows.is_empty()) { found = true; }
+                if negative { sum -= value; } else { sum += value; }
+            }
+        }
+    }
+    if let Some(fixed_costs)=data.preferences["fixed_costs"].as_array() {
+        for fixed_cost in fixed_costs {
+            let id=fixed_cost["id"].as_str().and_then(|id|data.info["fixed_cost_sensors"][id].as_str());
+            if let Some(id)=id {
+                let rows=data.statistics[id].as_array();
+                if rows.is_some_and(|rows|!rows.is_empty()) {found=true;}
+                sum+=rows.into_iter().flatten().filter_map(|row|row["change"].as_f64()).sum::<f64>();
+            }
+        }
+    }
+    found.then_some(sum)
+}
+
+fn fmt_kwh(v: f64) -> String { format!("{v:.2} kWh") }
+fn fmt_eur(v: Option<f64>) -> String { v.map(|value| format!("{value:.2} €")).unwrap_or_else(|| "—".into()) }
+
+fn date_fr() -> String {
+    let now=Local::now();
+    let weekdays=["lundi","mardi","mercredi","jeudi","vendredi","samedi","dimanche"];
+    let months=["janvier","février","mars","avril","mai","juin","juillet","août","septembre","octobre","novembre","décembre"];
+    format!("{} {} {}",weekdays[now.weekday().num_days_from_monday() as usize],now.day(),months[(now.month()-1) as usize])
+}
+
+fn range_caption(range:EnergyRange)->String {
+    match range {
+        EnergyRange::Today=>format!("Aujourd’hui · {}",date_fr()),
+        EnergyRange::Yesterday=>{
+            let date=Local::now().date_naive()-chrono::Days::new(1);
+            let weekdays=["lundi","mardi","mercredi","jeudi","vendredi","samedi","dimanche"];
+            let months=["janvier","février","mars","avril","mai","juin","juillet","août","septembre","octobre","novembre","décembre"];
+            format!("Hier · {} {} {}",weekdays[date.weekday().num_days_from_monday() as usize],date.day(),months[(date.month()-1) as usize])
+        }
+        EnergyRange::Week=>"7 derniers jours".into(),
+    }
+}
+
+fn statistic_points(data: &EnergyData, source_type: &str, field: &str, power: bool) -> Vec<(i64,f64)> {
+    let ids = data.preferences["energy_sources"].as_array().into_iter().flatten()
+        .filter(|source| source["type"] == source_type).filter_map(|source| source[field].as_str()).collect::<Vec<_>>();
+    let mut points = BTreeMap::<i64,f64>::new();
+    for id in ids {
+        let statistics = if power { &data.power_statistics } else { &data.statistics };
+        if let Some(rows) = statistics[id].as_array() {
+            let value_key=if power {"mean"} else {"change"};
+            for row in rows {
+                let stamp=row["start"].as_i64().or_else(||row["start"].as_f64().map(|value|value as i64))
+                    .map(|value|if value.abs()>100_000_000_000 {value/1000}else{value});
+                if let (Some(stamp),Some(value))=(stamp,row[value_key].as_f64()) {*points.entry(stamp).or_default()+=value;}
+            }
+        }
+    }
+    points.into_iter().collect()
+}
+
+impl Default for HomeApp {
+    fn default() -> Self {
+        let mut settings = load_settings();
+        if settings.servers.is_empty() && !settings.url.is_empty() {
+            settings.servers.push(ServerProfile{name:"Mon serveur Home Assistant".into(),url:settings.url.clone()});
+        }
+        let selected=settings.servers.iter().find(|server|server.url==settings.active_server).or_else(||settings.servers.first()).cloned().unwrap_or_default();
+        let url=if selected.url.is_empty(){settings.url.clone()}else{selected.url};
+        let token=if url.trim_end_matches('/')==settings.url.trim_end_matches('/') && !settings.url.is_empty(){
+            load_token(&url).or_else(||keyring::Entry::new(KEYRING_SERVICE,KEYRING_USER).and_then(|entry|entry.get_password()).ok()).unwrap_or_default()
+        }else{load_token(&url).unwrap_or_default()};
+        let range=if Local::now().hour()<4 {EnergyRange::Yesterday}else{EnergyRange::Today};
+        let name=if selected.name.is_empty(){"Mon serveur Home Assistant".into()}else{selected.name};
+        let mut app=Self { url:url.clone(), token, message: "Connecte Home Assistant pour charger les données Énergie.".into(), connected: false, data: EnergyData::default(), tab: Tab::Overview, devices: Vec::new(), device_filter:String::new(), device_message:String::new(), range, servers:settings.servers, server_name:name.clone(), server_name_input:name };
+        if !app.url.trim().is_empty() && !app.token.trim().is_empty() {app.connect();}
+        app
+    }
+}
+
+impl HomeApp {
+    fn save_current_server(&mut self)->Result<(),String>{
+        if self.url.trim().is_empty(){return Err("Saisis l’adresse du serveur.".into());}
+        let name=if self.server_name_input.trim().is_empty(){"Mon serveur Home Assistant"}else{self.server_name_input.trim()};
+        if let Some(server)=self.servers.iter_mut().find(|server|server.url.trim_end_matches('/').eq_ignore_ascii_case(self.url.trim().trim_end_matches('/'))){server.name=name.into();server.url=self.url.trim().into();}
+        else{self.servers.push(ServerProfile{name:name.into(),url:self.url.trim().into()});}
+        self.server_name=name.into();
+        save_settings(&self.url,&self.token,&self.servers)
+    }
+
+    fn select_server(&mut self,index:usize){
+        if let Some(server)=self.servers.get(index).cloned(){
+            self.url=server.url.clone();self.server_name=server.name.clone();self.server_name_input=server.name;
+            self.token=load_token(&self.url).unwrap_or_default();self.connected=false;self.data=EnergyData::default();self.connect();
+        }
+    }
+
+    fn connect(&mut self) {
+        if self.url.trim().is_empty() || self.token.trim().is_empty() { self.message = "Renseigne l’adresse et le jeton d’accès.".into(); return; }
+        self.message = "Chargement des statistiques d’énergie…".into();
+        match load_energy_data(&self.url, &self.token, self.range) {
+            Ok(data) => {
+                self.devices=data.devices.clone(); self.data = data; self.connected = true;
+                if let Err(error)=self.save_current_server(){self.message=format!("Connexion réussie; sauvegarde impossible : {error}");return;}
+                self.message = format!("Données actualisées à {}", self.data.refreshed);
+            }
+            Err(error) => { self.connected = false; self.message = format!("Impossible de charger Énergie : {error}"); }
+        }
+    }
+
+    fn control_device(&mut self, entity_id: &str, domain: &str, service: &str) {
+        let response=reqwest::blocking::Client::new()
+            .post(format!("{}/api/services/{domain}/{service}",self.url.trim_end_matches('/')))
+            .bearer_auth(&self.token).json(&json!({"entity_id":entity_id})).send();
+        match response.and_then(reqwest::blocking::Response::error_for_status) {
+            Ok(_) => {
+                self.device_message=format!("Commande envoyée à {}.",entity_id);
+                if let Ok(states)=reqwest::blocking::Client::new().get(format!("{}/api/states",self.url.trim_end_matches('/')))
+                    .bearer_auth(&self.token).send().and_then(reqwest::blocking::Response::error_for_status)
+                    .and_then(|response|response.json::<Vec<Value>>()) {self.devices=states.into_iter().filter(|entity|is_device(entity)).collect();}
+            }
+            Err(error)=>self.device_message=format!("Commande non exécutée : {error}"),
+        }
+    }
+}
+
+fn device_domain(entity:&Value)->&str {entity["entity_id"].as_str().unwrap_or("").split('.').next().unwrap_or("")}
+fn friendly_name(entity:&Value)->&str {entity["attributes"]["friendly_name"].as_str().unwrap_or(entity["entity_id"].as_str().unwrap_or("Appareil"))}
+fn is_device(entity:&Value)->bool {matches!(device_domain(entity),"light"|"switch"|"cover"|"fan"|"climate"|"lock"|"media_player"|"vacuum")}
+fn device_label(domain:&str)->&'static str {match domain {"light"=>"Lumière","switch"=>"Prise / interrupteur","cover"=>"Volet roulant","fan"=>"Ventilateur","climate"=>"Climatisation","lock"=>"Serrure","media_player"=>"Multimédia","vacuum"=>"Aspirateur",_=>"Appareil"}}
+fn device_icon(domain:&str)->&'static str {match domain {"light"=>"L","switch"=>"P","cover"=>"V","fan"=>"F","climate"=>"C","lock"=>"S","media_player"=>"M","vacuum"=>"A",_=>"•"}}
+fn human_state(state:&str)->&'static str {match state {"on"=>"Allumé","off"=>"Éteint","open"=>"Ouvert","closed"=>"Fermé","opening"=>"En ouverture","closing"=>"En fermeture","locked"=>"Verrouillé","unlocked"=>"Déverrouillé","playing"=>"En lecture","paused"=>"En pause","unavailable"=>"Indisponible","unknown"=>"Inconnu",_=>"Actif"}}
+
+fn stat_card(ui: &mut egui::Ui, label: &str, value: String, note: &str, color: Color32) {
+    egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).stroke(Stroke::new(1.0_f32, Color32::from_rgb(225, 227, 219))).show(ui, |ui| {
+                ui.set_min_height(102.0);
+        ui.label(egui::RichText::new(label.to_uppercase()).size(11.0).strong().color(MUTED));
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(value).size(25.0).strong().color(color));
+        ui.label(egui::RichText::new(note).size(11.0).color(MUTED));
+    });
+}
+
+fn pill(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
+    ui.selectable_label(selected, egui::RichText::new(label).size(12.0).strong()).clicked()
+}
+
+fn action_button(ui:&mut egui::Ui,label:&str)->bool {
+    ui.add(egui::Button::new(egui::RichText::new(label).size(11.0).strong().color(Color32::WHITE))
+        .fill(CYAN).corner_radius(CornerRadius::same(9))).clicked()
+}
+
+fn draw_flow(ui: &mut egui::Ui, data: &EnergyData) {
+    let ctx=ui.ctx().clone();ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    let phase=ctx.input(|input|input.time);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 345.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    let solar = energy_sum(data, "solar", "stat_energy_from");
+    let grid = energy_sum(data, "grid", "stat_energy_from");
+    let grid_export = energy_sum(data, "grid", "stat_energy_to");
+    let battery_in = energy_sum(data, "battery", "stat_energy_to");
+    let battery_out = energy_sum(data, "battery", "stat_energy_from");
+    let mut home = energy_sum(data, "home", "stat_energy_to");
+    if home == 0.0 { home = (solar + grid + battery_out - grid_export - battery_in).max(0.0); }
+    let points = [
+        (Pos2::new(rect.left() + 105.0, center.y), "RÉSEAU", grid, BLUE),
+        (Pos2::new(center.x, rect.top() + 69.0), "SOLAIRE", solar, ORANGE),
+        (Pos2::new(rect.right() - 105.0, center.y), "MAISON", home, CYAN),
+        (Pos2::new(center.x, rect.bottom() - 69.0), "BATTERIE", battery_out - battery_in, PURPLE),
+    ];
+    for (index, (pos, _, _value, color)) in points.iter().enumerate() {
+        if index != 2 {
+            let target = points[2].0;
+            let reverse=(index==0 && grid_export>grid)||(index==3 && battery_in>battery_out);
+            let (origin,destination)=if reverse {(target,*pos)}else{(*pos,target)};
+            let from = Pos2::new(origin.x + (destination.x-origin.x)*0.20, origin.y + (destination.y-origin.y)*0.20);
+            let to = Pos2::new(origin.x + (destination.x-origin.x)*0.80, origin.y + (destination.y-origin.y)*0.80);
+            painter.line_segment([from, to], Stroke::new(2.0_f32, color.gamma_multiply(0.72)));
+            let direction = (to-from).normalized();
+            let tip = to + direction*12.0;
+            painter.line_segment([to, tip], Stroke::new(2.0_f32, *color));
+            painter.line_segment([tip, tip-direction*6.0+Vec2::new(-direction.y,direction.x)*5.0], Stroke::new(2.0_f32,*color));
+            painter.line_segment([tip, tip-direction*6.0-Vec2::new(-direction.y,direction.x)*5.0], Stroke::new(2.0_f32,*color));
+            for particle in 0..3 {
+                let progress=(phase*0.30+particle as f64/3.0).fract() as f32;
+                let point=from+(to-from)*progress;
+                painter.circle_filled(point,3.8,*color);
+                painter.circle_stroke(point,5.6,Stroke::new(1.0_f32,PANEL));
+            }
+        }
+    }
+    for (index, (pos, label, value, color)) in points.iter().enumerate() {
+        let radius = if index == 2 { 53.0 } else { 45.0 };
+        painter.circle_filled(*pos, radius+7.0, PANEL_ALT);
+        painter.circle_stroke(*pos, radius, Stroke::new(3.0_f32,*color));
+        painter.text(*pos + Vec2::new(0.0,-11.0), egui::Align2::CENTER_CENTER, match index {0=>"R",1=>"S",2=>"M",_=>"B"}, FontId::proportional(22.0), *color);
+        painter.text(*pos + Vec2::new(0.0,17.0), egui::Align2::CENTER_CENTER, fmt_kwh(*value), FontId::proportional(12.0), TEXT);
+        painter.text(*pos + Vec2::new(0.0,radius+24.0), egui::Align2::CENTER_CENTER, *label, FontId::proportional(10.0), MUTED);
+    }
+    let _ = (grid_export, battery_in);
+}
+
+fn draw_chart(ui: &mut egui::Ui, data: &EnergyData, height: f32, power: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let plot = Rect::from_min_max(rect.min+Vec2::new(48.0,15.0), rect.max-Vec2::new(14.0,29.0));
+    let series = if power {
+        vec![("Solaire", "solar", "stat_rate", ORANGE, 1.0), ("Réseau", "grid", "stat_rate", BLUE, 1.0), ("Batterie", "battery", "stat_rate", CYAN, 1.0)]
+    } else {
+        vec![("Solaire", "solar", "stat_energy_from", ORANGE, 1.0), ("Réseau", "grid", "stat_energy_from", BLUE, 1.0), ("Batterie", "battery", "stat_energy_from", CYAN, 1.0), ("Export", "grid", "stat_energy_to", PURPLE, -1.0), ("Charge batterie", "battery", "stat_energy_to", PINK, -1.0)]
+    };
+    let values=series.iter().map(|(name,kind,key,color,sign)|(*name,statistic_points(data,kind,key,power).into_iter().map(|(stamp,value)|(stamp,value*sign)).collect::<Vec<_>>(),*color)).collect::<Vec<_>>();
+    let largest=values.iter().flat_map(|(_,points,_)|points.iter().map(|(_,value)|value.abs())).fold(0.25_f64,f64::max);
+    let maximum=(largest*1.12).max(1.0);
+    let minimum=if power {0.0}else{-maximum*0.32};
+    let y_of=|value:f64|plot.bottom()-((value-minimum)/(maximum-minimum)) as f32*plot.height();
+    let x_of=|stamp:i64|plot.left()+((stamp-data.period_start) as f64/(data.period_end-data.period_start).max(1) as f64).clamp(0.0,1.0) as f32*plot.width();
+    for n in 0..5 {
+        let fraction=n as f64/4.0;
+        let value=maximum-(maximum-minimum)*fraction;
+        let y=plot.top()+plot.height()*fraction as f32;
+        painter.line_segment([Pos2::new(plot.left(),y),Pos2::new(plot.right(),y)],Stroke::new(1.0_f32,Color32::from_rgb(231,233,226)));
+        let label=if power {format!("{value:.1}")}else{format!("{value:.1}")};
+        painter.text(Pos2::new(plot.left()-9.0,y),egui::Align2::RIGHT_CENTER,label,FontId::proportional(10.0),MUTED);
+    }
+    let zero_y=y_of(0.0);
+    painter.line_segment([Pos2::new(plot.left(),zero_y),Pos2::new(plot.right(),zero_y)],Stroke::new(1.2_f32,Color32::from_rgb(189,197,188)));
+    let span=data.period_end-data.period_start;
+    for n in 0..5 {
+        let fraction=n as f64/4.0;
+        let x=plot.left()+plot.width()*fraction as f32;
+        let label=if span>36*3600 {
+            Local.timestamp_opt(data.period_start+(span as f64*fraction) as i64,0).single().map(|date|date.format("%d %b").to_string()).unwrap_or_default()
+        }else{format!("{:02}:00",(24.0*fraction).round() as u8)};
+        painter.line_segment([Pos2::new(x,plot.top()),Pos2::new(x,plot.bottom())],Stroke::new(1.0_f32,Color32::from_rgb(242,243,238)));
+        painter.text(Pos2::new(x,plot.bottom()+15.0),egui::Align2::CENTER_CENTER,label,FontId::proportional(10.0),MUTED);
+    }
+    let mut has_data=false;
+    for (_,points,color) in values {
+        if points.is_empty(){continue;}
+        has_data=true;
+        let path=points.iter().map(|(stamp,value)|Pos2::new(x_of(*stamp),y_of(*value))).collect::<Vec<_>>();
+        if path.len()>1 {
+            let mut smooth=vec![path[0]];
+            for pair in path.windows(2) {
+                let a=pair[0];let b=pair[1];
+                let c1=Pos2::new(a.x+(b.x-a.x)/3.0,a.y);
+                let c2=Pos2::new(a.x+(b.x-a.x)*2.0/3.0,b.y);
+                for step in 1..=8 {
+                    let t=step as f32/8.0;let u=1.0-t;
+                    smooth.push(Pos2::new(u*u*u*a.x+3.0*u*u*t*c1.x+3.0*u*t*t*c2.x+t*t*t*b.x,u*u*u*a.y+3.0*u*u*t*c1.y+3.0*u*t*t*c2.y+t*t*t*b.y));
+                }
+            }
+            for segment in smooth.windows(2) {
+                let area=vec![segment[0],segment[1],Pos2::new(segment[1].x,zero_y),Pos2::new(segment[0].x,zero_y)];
+                painter.add(egui::Shape::convex_polygon(area,Color32::from_rgba_unmultiplied(color.r(),color.g(),color.b(),18),Stroke::NONE));
+            }
+            painter.add(egui::Shape::line(smooth,Stroke::new(2.6_f32,color)));
+        }else if let Some(point)=path.first(){painter.circle_filled(*point,3.0,color);}
+    }
+    if !has_data {
+        painter.text(plot.center(),egui::Align2::CENTER_CENTER,"Aucun relevé sur cette période",FontId::proportional(13.0),MUTED);
+    }
+    let unit=if power {"kW"}else{"kWh"};
+    painter.text(rect.left_top()+Vec2::new(7.0,0.0),egui::Align2::LEFT_TOP,unit,FontId::proportional(10.0),MUTED);
+}
+
+impl eframe::App for HomeApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.set_visuals(egui::Visuals::light());
+        ctx.style_mut(|style| {
+            style.spacing.item_spacing=Vec2::new(12.0,10.0);
+            style.spacing.button_padding=Vec2::new(13.0,8.0);
+            style.visuals.widgets.inactive.corner_radius=CornerRadius::same(9);
+            style.visuals.widgets.hovered.corner_radius=CornerRadius::same(9);
+            style.visuals.widgets.active.corner_radius=CornerRadius::same(9);
+        });
+        egui::SidePanel::left("rail").exact_width(206.0).frame(egui::Frame::new().fill(Color32::from_rgb(22,45,40))).show(ctx, |ui| {
+            ui.add_space(21.0);
+            ui.horizontal(|ui| {
+                egui::Frame::new().fill(CYAN).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(8,5)).show(ui,|ui|{ui.label(egui::RichText::new("MF").size(14.0).strong().color(Color32::WHITE));});
+                ui.vertical(|ui| { ui.label(egui::RichText::new("MAISONFLUX").size(15.0).strong().color(Color32::WHITE)); ui.label(egui::RichText::new("ÉNERGIE & HABITAT").size(9.0).color(Color32::from_rgb(179,197,188))); });
+            });
+            ui.add_space(28.0);
+            ui.label(egui::RichText::new("MA MAISON").size(10.0).strong().color(Color32::from_rgb(174,190,183)));
+            ui.add_space(10.0);
+            for (tab,label,icon) in [(Tab::Overview,"Résumé","01"),(Tab::Electricity,"Électricité","02"),(Tab::Now,"Maintenant","03"),(Tab::Devices,"Appareils","04"),(Tab::Settings,"Paramètres","05")] {
+                let selected = self.tab == tab;
+                let text = format!("{icon}    {label}");
+                let button=egui::Button::new(egui::RichText::new(text).size(14.0).color(if selected {Color32::WHITE} else {Color32::from_rgb(220,230,224)}))
+                    .fill(if selected {Color32::from_rgb(43,75,68)} else {Color32::TRANSPARENT}).corner_radius(CornerRadius::same(10));
+                if ui.add_sized([ui.available_width(),40.0],button).clicked() { self.tab=tab; }
+            }
+            ui.with_layout(egui::Layout::bottom_up(Align::Min),|ui| {
+                ui.label(egui::RichText::new("DONNÉES HOME ASSISTANT").size(9.0).strong().color(Color32::from_rgb(179,197,188)));
+                ui.horizontal(|ui| { let color=if self.connected {Color32::from_rgb(112,224,193)} else {Color32::from_rgb(179,197,188)}; ui.label(egui::RichText::new("●").color(color)); ui.label(egui::RichText::new(if self.connected {"Synchronisé"} else {"En attente de connexion"}).size(11.0).color(Color32::from_rgb(205,216,210))); });
+                ui.add_space(12.0);
+            });
+        });
+
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(22))).show(ctx,|ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(match self.tab {Tab::Overview=>"Vue d’ensemble",Tab::Electricity=>"Électricité",Tab::Now=>"Maintenant",Tab::Devices=>"Tes appareils",Tab::Settings=>"Paramètres"}).size(27.0).strong().color(TEXT));
+                    ui.label(egui::RichText::new(range_caption(self.range)).size(12.0).color(MUTED));
+                });
+                ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {
+                    if ui.button("↻  Actualiser").clicked() { self.connect(); }
+                    let connected= self.connected;
+                    ui.label(egui::RichText::new(if connected {"● EN DIRECT"} else {"○ HORS LIGNE"}).size(10.0).strong().color(if connected {CYAN} else {MUTED}));
+                });
+            });
+            ui.add_space(14.0);
+            if self.tab!=Tab::Settings {
+                egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(13,9)).stroke(Stroke::new(1.0_f32,Color32::from_rgb(224,226,217))).show(ui,|ui|{
+                    ui.horizontal(|ui|{ui.label(egui::RichText::new("SERVEUR ACTIF").size(10.0).strong().color(MUTED));ui.label(egui::RichText::new(format!("{}  ·  {}",self.server_name,self.url)).size(11.0).color(TEXT));if action_button(ui,"Gérer les serveurs"){self.tab=Tab::Settings;}});
+                });
+            }
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(&self.message).size(11.0).color(MUTED));
+            ui.add_space(7.0);
+            ui.horizontal(|ui|{
+                ui.label(egui::RichText::new("PÉRIODE").size(10.0).strong().color(MUTED));
+                for range in [EnergyRange::Today,EnergyRange::Yesterday,EnergyRange::Week] {
+                    let selected=self.range==range;
+                    if ui.selectable_label(selected,egui::RichText::new(range.label()).size(11.0).strong()).clicked() && !selected {
+                        self.range=range;
+                        if self.connected {self.connect();}
+                    }
+                }
+            });
+            ui.add_space(9.0);
+
+            egui::ScrollArea::vertical().show(ui,|ui| {
+                let solar=energy_sum(&self.data,"solar","stat_energy_from");
+                let grid=energy_sum(&self.data,"grid","stat_energy_from");
+                let house={ let value=energy_sum(&self.data,"home","stat_energy_to"); if value>0.0 {value} else {(solar+grid+energy_sum(&self.data,"battery","stat_energy_from")-energy_sum(&self.data,"grid","stat_energy_to")-energy_sum(&self.data,"battery","stat_energy_to")).max(0.0)} };
+                let battery_out=energy_sum(&self.data,"battery","stat_energy_from");
+                match self.tab {
+                    Tab::Overview => {
+                        ui.columns(4,|cols| {
+                            stat_card(&mut cols[0],"Consommation maison",fmt_kwh(house),"énergie consommée",CYAN);
+                            stat_card(&mut cols[1],"Production solaire",fmt_kwh(solar),"énergie produite",ORANGE);
+                            stat_card(&mut cols[2],"Depuis le réseau",fmt_kwh(grid),"électricité importée",BLUE);
+                            stat_card(&mut cols[3],"Coût net",fmt_eur(money(&self.data)),"coût moins revente",PINK);
+                        });
+                        ui.add_space(14.0);
+                        ui.columns(2,|cols| {
+                            egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(&mut cols[0],|ui| {
+                                ui.horizontal(|ui| {ui.label(egui::RichText::new("Flux d’énergie").size(17.0).strong().color(TEXT)); ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.label(egui::RichText::new(self.range.label().to_uppercase()).size(9.0).strong().color(MUTED));});});
+                            ui.add_space(5.0); draw_flow(ui,&self.data);
+                            });
+                            egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(&mut cols[1],|ui| {
+                                ui.horizontal(|ui| {ui.label(egui::RichText::new("Répartition").size(17.0).strong().color(TEXT)); ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.label(egui::RichText::new(fmt_kwh(house)).strong().color(CYAN));});});
+                                ui.add_space(13.0);
+                                energy_row(ui,"Solaire",solar,ORANGE,house);
+                                energy_row(ui,"Réseau",grid,BLUE,house);
+                                energy_row(ui,"Batterie",battery_out,CYAN,house);
+                                ui.add_space(12.0);
+                                ui.separator();
+                                let battery_in=energy_sum(&self.data,"battery","stat_energy_to");
+                                energy_row(ui,"Batterie chargée",battery_in,PINK,battery_in.max(1.0));
+                                ui.add_space(8.0);
+                                ui.label(egui::RichText::new("Valeurs calculées à partir des sources configurées dans Énergie.").size(10.0).color(MUTED));
+                            });
+                        });
+                    }
+                    Tab::Electricity => {
+                        ui.columns(3,|cols| {
+                            stat_card(&mut cols[0],"Consommation",fmt_kwh(house),"depuis minuit",CYAN);
+                            stat_card(&mut cols[1],"Production solaire",fmt_kwh(solar),"depuis minuit",ORANGE);
+                            stat_card(&mut cols[2],"Coût électricité",fmt_eur(money(&self.data)),"coût net estimé",PINK);
+                        });
+                        ui.add_space(14.0);
+                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui| {
+                            ui.horizontal(|ui| {ui.label(egui::RichText::new("Électricité sur la journée").size(17.0).strong().color(TEXT));ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {pill(ui,"kWh",true);});});
+                            ui.add_space(10.0);draw_chart(ui,&self.data,300.0,false);
+                            ui.horizontal_wrapped(|ui| {legend(ui,"Solaire",ORANGE);legend(ui,"Réseau",BLUE);legend(ui,"Batterie",CYAN);legend(ui,"Exporté",PURPLE);});
+                        });
+                        ui.add_space(14.0);
+                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui| {
+                            ui.label(egui::RichText::new("Sources d’électricité").size(17.0).strong().color(TEXT));
+                            ui.add_space(8.0);
+                            for (name,value) in source_values(&self.data,"grid","stat_energy_from") { source_row(ui,&name,"Importation réseau",value,BLUE,fmt_eur(money(&self.data))); }
+                            for (name,value) in source_values(&self.data,"solar","stat_energy_from") { source_row(ui,&name,"Production solaire",value,ORANGE,"—".into()); }
+                            if source_values(&self.data,"grid","stat_energy_from").is_empty() && source_values(&self.data,"solar","stat_energy_from").is_empty() {ui.label(egui::RichText::new("Configure d’abord des sources dans le tableau Énergie de Home Assistant.").color(MUTED));}
+                        });
+                    }
+                    Tab::Now => {
+                        ui.columns(3,|cols| {
+                            stat_card(&mut cols[0],"Puissance maison",live_power(&self.data,"home"),"mesure instantanée",CYAN);
+                            stat_card(&mut cols[1],"Puissance solaire",live_power(&self.data,"solar"),"production actuelle",ORANGE);
+                            stat_card(&mut cols[2],"Batterie",live_battery(&self.data),"état de charge",PURPLE);
+                        });
+                        ui.add_space(14.0);
+                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui| {
+                            ui.label(egui::RichText::new("Profil de puissance").size(17.0).strong().color(TEXT));
+                            ui.label(egui::RichText::new("Puissance actuelle et évolution récente").size(11.0).color(MUTED));
+                            ui.add_space(10.0);draw_chart(ui,&self.data,300.0,true);
+                            ui.horizontal_wrapped(|ui| {legend(ui,"Solaire",ORANGE);legend(ui,"Réseau",BLUE);legend(ui,"Batterie",CYAN);});
+                        });
+                    }
+                    Tab::Devices => {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("{} appareils pilotables",self.devices.len())).size(13.0).color(MUTED));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.add(egui::TextEdit::singleline(&mut self.device_filter).desired_width(230.0).hint_text("Chercher une prise, une lampe…"));});
+                        });
+                        if !self.device_message.is_empty(){ui.label(egui::RichText::new(&self.device_message).size(11.0).color(CYAN));}
+                        ui.add_space(12.0);
+                        let devices=self.devices.iter().filter(|entity| {
+                            let domain=device_domain(entity); let search=self.device_filter.to_lowercase();
+                            !domain.is_empty() && (search.is_empty() || friendly_name(entity).to_lowercase().contains(&search) || entity["entity_id"].as_str().unwrap_or("").to_lowercase().contains(&search))
+                        }).cloned().collect::<Vec<_>>();
+                        if devices.is_empty() {
+                            egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(18)).inner_margin(egui::Margin::same(30)).show(ui,|ui|{
+                                ui.vertical_centered(|ui|{ui.label(egui::RichText::new("Aucun appareil pilotable trouvé").size(17.0).strong().color(TEXT));ui.add_space(6.0);ui.label(egui::RichText::new("Les lumières, prises, volets et autres entités seront affichés ici.").color(MUTED));});
+                            });
+                        } else {
+                            egui::Grid::new("maisonflux_device_grid").num_columns(3).spacing([12.0,12.0]).show(ui,|ui|{
+                                for (index,entity) in devices.iter().enumerate() {
+                                    let id=entity["entity_id"].as_str().unwrap_or("").to_string();
+                                    let domain=device_domain(entity).to_string();
+                                    let state=entity["state"].as_str().unwrap_or("unknown").to_string();
+                                    let active=matches!(state.as_str(),"on"|"open"|"opening"|"unlocked"|"playing"|"heat"|"cool"|"fan_only");
+                                    let mut command=None;
+                                    egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).stroke(Stroke::new(1.0_f32,Color32::from_rgb(225,227,219))).show(ui,|ui|{
+                                        ui.set_min_width(210.0); ui.set_min_height(114.0);
+                                        ui.horizontal(|ui|{
+                                            ui.label(egui::RichText::new(device_icon(&domain)).size(22.0).color(if active {CYAN}else{MUTED}));
+                                            ui.vertical(|ui|{ui.label(egui::RichText::new(friendly_name(entity)).strong().color(TEXT));ui.label(egui::RichText::new(device_label(&domain)).size(10.0).color(MUTED));});
+                                        });
+                                        ui.add_space(8.0);
+                                        ui.horizontal(|ui|{
+                                            ui.label(egui::RichText::new(format!("●  {}",human_state(&state))).size(11.0).color(if active {CYAN}else{MUTED}));
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{
+                                                match domain.as_str(){
+                                                    "light"|"switch"|"fan"=>{let label=if active {"Éteindre"}else{"Allumer"};if action_button(ui,label){command=Some((domain.clone(),"toggle".to_string()));}},
+                                                    "cover"=>{let (label,service)=if state=="closed" {("Ouvrir","open_cover")}else{("Fermer","close_cover")};if action_button(ui,label){command=Some((domain.clone(),service.into()));}},
+                                                    "climate"=>{let (label,service)=if state=="off" {("Activer","turn_on")}else{("Arrêter","turn_off")};if action_button(ui,label){command=Some((domain.clone(),service.into()));}},
+                                                    "lock"=>{let (label,service)=if state=="locked" {("Ouvrir","unlock")}else{("Verrouiller","lock")};if action_button(ui,label){command=Some((domain.clone(),service.into()));}},
+                                                    "media_player"=>if action_button(ui,"Lecture / pause"){command=Some((domain.clone(),"media_play_pause".into()));},
+                                                    "vacuum"=>if action_button(ui,"Démarrer"){command=Some((domain.clone(),"start".into()));},
+                                                    _=>(),
+                                                }
+                                            });
+                                        });
+                                    });
+                                    if let Some((service_domain,service))=command {self.control_device(&id,&service_domain,&service);}
+                                    if index%3==2 {ui.end_row();}
+                                }
+                            });
+                        }
+                    }
+                    Tab::Settings => {
+                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,Color32::from_rgb(225,227,219))).show(ui,|ui|{
+                            ui.label(egui::RichText::new("Serveurs Home Assistant").size(18.0).strong().color(TEXT));
+                            ui.label(egui::RichText::new("Enregistre plusieurs adresses pour accéder au même serveur depuis différents réseaux.").size(11.0).color(MUTED));
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui|{ui.label(egui::RichText::new("NOM").size(10.0).strong().color(MUTED));ui.add(egui::TextEdit::singleline(&mut self.server_name_input).desired_width(220.0).hint_text("Maison"));});
+                            ui.horizontal(|ui|{ui.label(egui::RichText::new("ADRESSE").size(10.0).strong().color(MUTED));ui.add(egui::TextEdit::singleline(&mut self.url).desired_width(360.0).hint_text("http://homeassistant.local:8123"));});
+                            ui.horizontal(|ui|{ui.label(egui::RichText::new("JETON").size(10.0).strong().color(MUTED));ui.add(egui::TextEdit::singleline(&mut self.token).password(true).desired_width(360.0).hint_text("Jeton d’accès longue durée"));});
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui|{
+                                if action_button(ui,"Enregistrer ce serveur") {self.message=match self.save_current_server(){Ok(())=>"Serveur enregistré sur cet appareil.".into(),Err(e)=>format!("Erreur d’enregistrement : {e}")};}
+                                if action_button(ui,"Enregistrer et connecter") {self.connect();}
+                            });
+                            ui.add_space(16.0);
+                            ui.label(egui::RichText::new("SERVEURS ENREGISTRÉS").size(10.0).strong().color(MUTED));
+                            let saved=self.servers.clone();
+                            let mut remove_index=None;let mut selected_index=None;
+                            for (index,server) in saved.iter().enumerate(){
+                                ui.horizontal(|ui|{
+                                    let active=server.url.trim_end_matches('/')==self.url.trim().trim_end_matches('/');
+                                    if ui.selectable_label(active,egui::RichText::new(format!("{}   ·   {}",server.name,server.url)).color(TEXT)).clicked(){selected_index=Some(index);}
+                                    if ui.small_button("Supprimer").clicked(){remove_index=Some(index);}
+                                });
+                            }
+                            if let Some(index)=selected_index {self.select_server(index);}
+                            if let Some(index)=remove_index {
+                                if let Some(server)=self.servers.get(index){if let Ok(entry)=keyring::Entry::new(KEYRING_SERVICE,&token_account(&server.url)){let _=entry.delete_credential();}}
+                                self.servers.remove(index);
+                                self.message=match save_settings(&self.url,&self.token,&self.servers){Ok(())=>"Serveur supprimé de la liste.".into(),Err(e)=>format!("Erreur d’enregistrement : {e}")};
+                            }
+                        });
+                    }
+                }
+            });
+        });
+    }
+}
+
+fn energy_row(ui:&mut egui::Ui,label:&str,value:f64,color:Color32,total:f64) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("●").color(color));
+        ui.label(egui::RichText::new(label).color(TEXT));
+        ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.label(egui::RichText::new(fmt_kwh(value)).strong().color(TEXT));});
+    });
+    let width=ui.available_width(); let fraction=(value.abs()/total.max(0.01)).clamp(0.0,1.0) as f32;
+    let (rect,_)=ui.allocate_exact_size(Vec2::new(width,5.0),egui::Sense::hover());
+    ui.painter().rect_filled(rect,CornerRadius::same(3),PANEL_ALT);
+    ui.painter().rect_filled(Rect::from_min_size(rect.min,Vec2::new(rect.width()*fraction,rect.height())),CornerRadius::same(3),color);
+    ui.add_space(8.0);
+}
+
+fn source_row(ui:&mut egui::Ui,name:&str,kind:&str,value:f64,color:Color32,cost:String) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("●").color(color));
+        ui.vertical(|ui| {ui.label(egui::RichText::new(name).strong().color(TEXT));ui.label(egui::RichText::new(kind).size(10.0).color(MUTED));});
+        ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.label(egui::RichText::new(cost).color(MUTED));ui.add_space(18.0);ui.label(egui::RichText::new(fmt_kwh(value)).strong().color(TEXT));});
+    });
+    ui.add_space(8.0);ui.separator();ui.add_space(8.0);
+}
+
+fn legend(ui:&mut egui::Ui,label:&str,color:Color32) {
+    ui.horizontal(|ui| {ui.label(egui::RichText::new("●").color(color));ui.label(egui::RichText::new(label).size(11.0).color(MUTED));});
+}
+
+fn live_power(data:&EnergyData,kind:&str)->String {
+    let field=if kind=="home" {"home"} else {"solar"};
+    let source=data.preferences["energy_sources"].as_array().into_iter().flatten().find(|source|source["type"]==field);
+    if let Some(id)=source.and_then(|source|source["stat_rate"].as_str()) {
+        if let Some(value)=data.live.get(id).and_then(|v|number(&v["state"])) {return format!("{value:.0} {}",data.live[id]["attributes"]["unit_of_measurement"].as_str().unwrap_or("W"));}
+    }
+    "— W".into()
+}
+
+fn live_battery(data:&EnergyData)->String {
+    let Some(source)=data.preferences["energy_sources"].as_array().into_iter().flatten().find(|source|source["type"]=="battery") else{return "— %".into()};
+    let Some(id)=source["stat_soc"].as_str() else{return "— %".into()};
+    data.live.get(id).and_then(|v|number(&v["state"])).map(|value|format!("{value:.0} %")).unwrap_or_else(||"— %".into())
+}
+
+fn main()->eframe::Result<()> {
+    let image=image::load_from_memory(include_bytes!("../assets/maisonflux-icon.png")).expect("MaisonFlux icon is valid")
+        .resize_exact(256,256,image::imageops::FilterType::Lanczos3).to_rgba8();
+    let icon=Arc::new(egui::IconData{rgba:image.into_raw(),width:256,height:256});
+    let viewport=egui::ViewportBuilder::default().with_title("MaisonFlux").with_inner_size([1220.0,680.0]).with_min_inner_size([900.0,600.0]).with_icon(icon);
+    eframe::run_native("MaisonFlux",eframe::NativeOptions{viewport,..Default::default()},Box::new(|_cc|Ok(Box::<HomeApp>::default())))
+}
