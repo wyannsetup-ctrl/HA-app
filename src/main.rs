@@ -166,7 +166,8 @@ fn load_energy_data(url: &str, token: &str, range: EnergyRange) -> Result<Energy
     let stats = if energy_ids.is_empty() { json!({}) } else {
         ws_call(&mut socket, &mut id, json!({
             "type":"recorder/statistics_during_period", "start_time":start_text.clone(),
-            "end_time":end_text.clone(), "statistic_ids":energy_ids, "period":"hour",
+            "end_time":end_text.clone(), "statistic_ids":energy_ids,
+            "period":if range==EnergyRange::Today {"5minute"} else {"hour"},
             "units":{"energy":"kWh"}, "types":["change"]
         }))?
     };
@@ -455,7 +456,7 @@ fn draw_chart(ui: &mut egui::Ui, data: &EnergyData, height: f32, power: bool) {
     let series = if power {
         vec![("Solaire", "solar", "stat_rate", ORANGE, 1.0), ("Réseau", "grid", "stat_rate", BLUE, 1.0), ("Batterie", "battery", "stat_rate", CYAN, 1.0)]
     } else {
-        vec![("Solaire", "solar", "stat_energy_from", ORANGE, 1.0), ("Réseau", "grid", "stat_energy_from", BLUE, 1.0), ("Batterie", "battery", "stat_energy_from", CYAN, 1.0), ("Export", "grid", "stat_energy_to", PURPLE, -1.0), ("Charge batterie", "battery", "stat_energy_to", PINK, -1.0)]
+        vec![("Maison", "home", "stat_energy_to", CYAN, 1.0), ("Solaire", "solar", "stat_energy_from", ORANGE, 1.0), ("Réseau", "grid", "stat_energy_from", BLUE, 1.0), ("Batterie", "battery", "stat_energy_from", CYAN, 1.0), ("Export", "grid", "stat_energy_to", PURPLE, -1.0), ("Charge batterie", "battery", "stat_energy_to", PINK, -1.0)]
     };
     let values=series.iter().map(|(name,kind,key,color,sign)|(*name,statistic_points(data,kind,key,power).into_iter().map(|(stamp,value)|(stamp,value*sign)).collect::<Vec<_>>(),*color)).collect::<Vec<_>>();
     let largest=values.iter().flat_map(|(_,points,_)|points.iter().map(|(_,value)|value.abs())).fold(0.25_f64,f64::max);
@@ -479,7 +480,11 @@ fn draw_chart(ui: &mut egui::Ui, data: &EnergyData, height: f32, power: bool) {
         let x=plot.left()+plot.width()*fraction as f32;
         let label=if span>36*3600 {
             Local.timestamp_opt(data.period_start+(span as f64*fraction) as i64,0).single().map(|date|date.format("%d %b").to_string()).unwrap_or_default()
-        }else{format!("{:02}:00",(24.0*fraction).round() as u8)};
+        }else{
+            Local.timestamp_opt(data.period_start+(span as f64*fraction) as i64,0).single()
+                .map(|date|if span>=23*3600 && n==4 {"24:00".into()} else {date.format("%H:%M").to_string()})
+                .unwrap_or_default()
+        };
         painter.line_segment([Pos2::new(x,plot.top()),Pos2::new(x,plot.bottom())],Stroke::new(1.0_f32,Color32::from_rgb(242,243,238)));
         painter.text(Pos2::new(x,plot.bottom()+15.0),egui::Align2::CENTER_CENTER,label,FontId::proportional(10.0),MUTED);
     }
@@ -623,7 +628,7 @@ impl eframe::App for HomeApp {
                         egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui| {
                             ui.horizontal(|ui| {ui.label(egui::RichText::new("Électricité sur la journée").size(17.0).strong().color(TEXT));ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {pill(ui,"kWh",true);});});
                             ui.add_space(10.0);draw_chart(ui,&self.data,300.0,false);
-                            ui.horizontal_wrapped(|ui| {legend(ui,"Solaire",ORANGE);legend(ui,"Réseau",BLUE);legend(ui,"Batterie",CYAN);legend(ui,"Exporté",PURPLE);});
+                            ui.horizontal_wrapped(|ui| {legend(ui,"Maison",CYAN);legend(ui,"Solaire",ORANGE);legend(ui,"Réseau",BLUE);legend(ui,"Batterie",CYAN);legend(ui,"Exporté",PURPLE);});
                         });
                         ui.add_space(14.0);
                         egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui| {
@@ -635,8 +640,10 @@ impl eframe::App for HomeApp {
                         });
                     }
                     Tab::Now => {
+                        let house_power=live_power(&self.data,"home");
+                        let house_note=if house_power.starts_with('~') {"estimation depuis les flux HA"} else if house_power=="— W" {"ajoute un capteur de puissance dans Énergie"} else {"mesure instantanée"};
                         ui.columns(3,|cols| {
-                            stat_card(&mut cols[0],"Puissance maison",live_power(&self.data,"home"),"mesure instantanée",CYAN);
+                            stat_card(&mut cols[0],"Puissance maison",house_power,house_note,CYAN);
                             stat_card(&mut cols[1],"Puissance solaire",live_power(&self.data,"solar"),"production actuelle",ORANGE);
                             stat_card(&mut cols[2],"Batterie",live_battery(&self.data),"état de charge",PURPLE);
                         });
@@ -764,12 +771,21 @@ fn legend(ui:&mut egui::Ui,label:&str,color:Color32) {
 }
 
 fn live_power(data:&EnergyData,kind:&str)->String {
-    let field=if kind=="home" {"home"} else {"solar"};
-    let source=data.preferences["energy_sources"].as_array().into_iter().flatten().find(|source|source["type"]==field);
-    if let Some(id)=source.and_then(|source|source["stat_rate"].as_str()) {
-        if let Some(value)=data.live.get(id).and_then(|v|number(&v["state"])) {return format!("{value:.0} {}",data.live[id]["attributes"]["unit_of_measurement"].as_str().unwrap_or("W"));}
+    if let Some(value)=live_rate_watts(data,kind) {return format!("{value:.0} W");}
+    if kind=="home" {
+        let readings=["solar","grid","battery"].into_iter().filter_map(|source|live_rate_watts(data,source)).collect::<Vec<_>>();
+        if !readings.is_empty() {return format!("~{:.0} W",readings.iter().sum::<f64>());}
     }
     "— W".into()
+}
+
+fn live_rate_watts(data:&EnergyData,kind:&str)->Option<f64> {
+    let source=data.preferences["energy_sources"].as_array()?.iter().find(|source|source["type"]==kind)?;
+    let id=source["stat_rate"].as_str()?;
+    let entity=data.live.get(id)?;
+    let value=number(&entity["state"])?;
+    let unit=entity["attributes"]["unit_of_measurement"].as_str().unwrap_or("W").trim();
+    Some(match unit.to_lowercase().as_str(){"kw"=>value*1000.0,"mw"=>value*1_000_000.0,"w"=>value,_=>value})
 }
 
 fn live_battery(data:&EnergyData)->String {
