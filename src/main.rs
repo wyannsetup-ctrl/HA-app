@@ -9,16 +9,18 @@ use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
 
 const KEYRING_SERVICE: &str = "maison-ha";
 const KEYRING_USER: &str = "home-assistant-token";
-const BG: Color32 = Color32::from_rgb(245, 243, 237);
-const PANEL: Color32 = Color32::from_rgb(255, 254, 251);
-const PANEL_ALT: Color32 = Color32::from_rgb(233, 235, 228);
-const TEXT: Color32 = Color32::from_rgb(28, 43, 40);
-const MUTED: Color32 = Color32::from_rgb(106, 122, 116);
-const ORANGE: Color32 = Color32::from_rgb(226, 145, 57);
-const CYAN: Color32 = Color32::from_rgb(38, 151, 127);
-const BLUE: Color32 = Color32::from_rgb(72, 124, 177);
-const PURPLE: Color32 = Color32::from_rgb(139, 111, 181);
-const PINK: Color32 = Color32::from_rgb(204, 103, 128);
+const BG: Color32 = Color32::from_rgb(16, 22, 25);
+const PANEL: Color32 = Color32::from_rgb(24, 32, 36);
+const PANEL_ALT: Color32 = Color32::from_rgb(34, 44, 48);
+const BORDER: Color32 = Color32::from_rgb(43, 55, 59);
+const GRID_LINE: Color32 = Color32::from_rgb(41, 52, 56);
+const TEXT: Color32 = Color32::from_rgb(235, 241, 238);
+const MUTED: Color32 = Color32::from_rgb(145, 160, 162);
+const ORANGE: Color32 = Color32::from_rgb(241, 171, 82);
+const CYAN: Color32 = Color32::from_rgb(72, 202, 169);
+const BLUE: Color32 = Color32::from_rgb(104, 158, 229);
+const PURPLE: Color32 = Color32::from_rgb(174, 151, 222);
+const PINK: Color32 = Color32::from_rgb(231, 119, 147);
 
 #[derive(Serialize, Deserialize, Default)]
 struct Settings {
@@ -358,7 +360,7 @@ fn device_icon(domain:&str)->&'static str {match domain {"light"=>"L","switch"=>
 fn human_state(state:&str)->&'static str {match state {"on"=>"Allumé","off"=>"Éteint","open"=>"Ouvert","closed"=>"Fermé","opening"=>"En ouverture","closing"=>"En fermeture","locked"=>"Verrouillé","unlocked"=>"Déverrouillé","playing"=>"En lecture","paused"=>"En pause","unavailable"=>"Indisponible","unknown"=>"Inconnu",_=>"Actif"}}
 
 fn stat_card(ui: &mut egui::Ui, label: &str, value: String, note: &str, color: Color32) {
-    egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).stroke(Stroke::new(1.0_f32, Color32::from_rgb(225, 227, 219))).show(ui, |ui| {
+    egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui, |ui| {
                 ui.set_min_height(102.0);
         ui.label(egui::RichText::new(label.to_uppercase()).size(11.0).strong().color(MUTED));
         ui.add_space(8.0);
@@ -448,7 +450,7 @@ fn draw_flow(ui: &mut egui::Ui, data: &EnergyData, live:bool) {
         let c1=start+delta*0.34+normal*bow;
         let c2=start+delta*0.66+normal*bow;
         let route=(0..=40).map(|step|cubic_point(start,c1,c2,end,step as f32/40.0)).collect::<Vec<_>>();
-        painter.add(egui::Shape::line(route.clone(),Stroke::new(1.2_f32,Color32::from_rgb(220,224,216))));
+        painter.add(egui::Shape::line(route.clone(),Stroke::new(1.2_f32,BORDER.gamma_multiply(0.9))));
         let active=if live{values[index]>0.008}else{values[index]>0.005};
         if active {
             let progress=(phase*0.12+index as f64*0.27).fract() as f32;
@@ -497,12 +499,12 @@ fn draw_chart(ui: &mut egui::Ui, data: &EnergyData, height: f32, power: bool) {
         let fraction=n as f64/4.0;
         let value=maximum-(maximum-minimum)*fraction;
         let y=plot.top()+plot.height()*fraction as f32;
-        painter.line_segment([Pos2::new(plot.left(),y),Pos2::new(plot.right(),y)],Stroke::new(1.0_f32,Color32::from_rgb(231,233,226)));
+        painter.line_segment([Pos2::new(plot.left(),y),Pos2::new(plot.right(),y)],Stroke::new(1.0_f32,GRID_LINE));
         let label=if power {format!("{value:.1}")}else{format!("{value:.1}")};
         painter.text(Pos2::new(plot.left()-9.0,y),egui::Align2::RIGHT_CENTER,label,FontId::proportional(10.0),MUTED);
     }
     let zero_y=y_of(0.0);
-    painter.line_segment([Pos2::new(plot.left(),zero_y),Pos2::new(plot.right(),zero_y)],Stroke::new(1.2_f32,Color32::from_rgb(189,197,188)));
+    painter.line_segment([Pos2::new(plot.left(),zero_y),Pos2::new(plot.right(),zero_y)],Stroke::new(1.2_f32,MUTED.gamma_multiply(0.65)));
     let span=data.period_end-data.period_start;
     for n in 0..5 {
         let fraction=n as f64/4.0;
@@ -514,7 +516,7 @@ fn draw_chart(ui: &mut egui::Ui, data: &EnergyData, height: f32, power: bool) {
                 .map(|date|if span>=23*3600 && n==4 {"24:00".into()} else {date.format("%H:%M").to_string()})
                 .unwrap_or_default()
         };
-        painter.line_segment([Pos2::new(x,plot.top()),Pos2::new(x,plot.bottom())],Stroke::new(1.0_f32,Color32::from_rgb(242,243,238)));
+        painter.line_segment([Pos2::new(x,plot.top()),Pos2::new(x,plot.bottom())],Stroke::new(1.0_f32,GRID_LINE.gamma_multiply(0.65)));
         painter.text(Pos2::new(x,plot.bottom()+15.0),egui::Align2::CENTER_CENTER,label,FontId::proportional(10.0),MUTED);
     }
     let mut has_data=false;
@@ -549,38 +551,38 @@ fn draw_chart(ui: &mut egui::Ui, data: &EnergyData, height: f32, power: bool) {
 
 impl eframe::App for HomeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.set_visuals(egui::Visuals::light());
+        ctx.set_visuals(egui::Visuals::dark());
         ctx.style_mut(|style| {
-            style.spacing.item_spacing=Vec2::new(12.0,10.0);
-            style.spacing.button_padding=Vec2::new(13.0,8.0);
-            style.visuals.widgets.inactive.corner_radius=CornerRadius::same(9);
-            style.visuals.widgets.hovered.corner_radius=CornerRadius::same(9);
-            style.visuals.widgets.active.corner_radius=CornerRadius::same(9);
+            style.spacing.item_spacing=Vec2::new(14.0,12.0);
+            style.spacing.button_padding=Vec2::new(13.0,9.0);
+            style.visuals.widgets.inactive.corner_radius=CornerRadius::same(10);
+            style.visuals.widgets.hovered.corner_radius=CornerRadius::same(10);
+            style.visuals.widgets.active.corner_radius=CornerRadius::same(10);
         });
-        egui::SidePanel::left("rail").exact_width(206.0).frame(egui::Frame::new().fill(Color32::from_rgb(22,45,40))).show(ctx, |ui| {
+        egui::SidePanel::left("rail").exact_width(224.0).frame(egui::Frame::new().fill(Color32::from_rgb(12,18,21))).show(ctx, |ui| {
             ui.add_space(21.0);
             ui.horizontal(|ui| {
                 egui::Frame::new().fill(CYAN).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(8,5)).show(ui,|ui|{ui.label(egui::RichText::new("MF").size(14.0).strong().color(Color32::WHITE));});
-                ui.vertical(|ui| { ui.label(egui::RichText::new("MAISONFLUX").size(15.0).strong().color(Color32::WHITE)); ui.label(egui::RichText::new("ÉNERGIE & HABITAT").size(9.0).color(Color32::from_rgb(179,197,188))); });
+                ui.vertical(|ui| { ui.label(egui::RichText::new("MAISONFLUX").size(15.0).strong().color(TEXT)); ui.label(egui::RichText::new("ÉNERGIE & HABITAT").size(9.0).color(MUTED)); });
             });
             ui.add_space(28.0);
-            ui.label(egui::RichText::new("MA MAISON").size(10.0).strong().color(Color32::from_rgb(174,190,183)));
+            ui.label(egui::RichText::new("MA MAISON").size(10.0).strong().color(MUTED));
             ui.add_space(10.0);
             for (tab,label,icon) in [(Tab::Overview,"Résumé","01"),(Tab::Electricity,"Électricité","02"),(Tab::Now,"Maintenant","03"),(Tab::Devices,"Appareils","04"),(Tab::Settings,"Paramètres","05")] {
                 let selected = self.tab == tab;
                 let text = format!("{icon}    {label}");
-                let button=egui::Button::new(egui::RichText::new(text).size(14.0).color(if selected {Color32::WHITE} else {Color32::from_rgb(220,230,224)}))
-                    .fill(if selected {Color32::from_rgb(43,75,68)} else {Color32::TRANSPARENT}).corner_radius(CornerRadius::same(10));
+                let button=egui::Button::new(egui::RichText::new(text).size(14.0).strong().color(if selected {CYAN} else {TEXT.gamma_multiply(0.78)}))
+                    .fill(if selected {Color32::from_rgb(27,43,43)} else {Color32::TRANSPARENT}).corner_radius(CornerRadius::same(10));
                 if ui.add_sized([ui.available_width(),40.0],button).clicked() { self.tab=tab; }
             }
             ui.with_layout(egui::Layout::bottom_up(Align::Min),|ui| {
-                ui.label(egui::RichText::new("DONNÉES HOME ASSISTANT").size(9.0).strong().color(Color32::from_rgb(179,197,188)));
-                ui.horizontal(|ui| { let color=if self.connected {Color32::from_rgb(112,224,193)} else {Color32::from_rgb(179,197,188)}; ui.label(egui::RichText::new("●").color(color)); ui.label(egui::RichText::new(if self.connected {"Synchronisé"} else {"En attente de connexion"}).size(11.0).color(Color32::from_rgb(205,216,210))); });
+                ui.label(egui::RichText::new("DONNÉES HOME ASSISTANT").size(9.0).strong().color(MUTED));
+                ui.horizontal(|ui| { let color=if self.connected {CYAN} else {MUTED}; ui.label(egui::RichText::new("●").color(color)); ui.label(egui::RichText::new(if self.connected {"Synchronisé"} else {"En attente de connexion"}).size(11.0).color(TEXT.gamma_multiply(0.85))); });
                 ui.add_space(12.0);
             });
         });
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(22))).show(ctx,|ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(26))).show(ctx,|ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new(match self.tab {Tab::Overview=>"Vue d’ensemble",Tab::Electricity=>"Électricité",Tab::Now=>"Maintenant",Tab::Devices=>"Tes appareils",Tab::Settings=>"Paramètres"}).size(27.0).strong().color(TEXT));
@@ -594,7 +596,7 @@ impl eframe::App for HomeApp {
             });
             ui.add_space(14.0);
             if self.tab!=Tab::Settings {
-                egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(13,9)).stroke(Stroke::new(1.0_f32,Color32::from_rgb(224,226,217))).show(ui,|ui|{
+                egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(14,10)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui,|ui|{
                     ui.horizontal(|ui|{ui.label(egui::RichText::new("SERVEUR ACTIF").size(10.0).strong().color(MUTED));ui.label(egui::RichText::new(format!("{}  ·  {}",self.server_name,self.url)).size(11.0).color(TEXT));if action_button(ui,"Gérer les serveurs"){self.tab=Tab::Settings;}});
                 });
             }
@@ -628,11 +630,11 @@ impl eframe::App for HomeApp {
                         });
                         ui.add_space(14.0);
                         ui.columns(2,|cols| {
-                            egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(&mut cols[0],|ui| {
+                            egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).stroke(Stroke::new(1.0_f32,BORDER)).show(&mut cols[0],|ui| {
                                 ui.horizontal(|ui| {ui.label(egui::RichText::new("Flux d’énergie").size(17.0).strong().color(TEXT)); ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.label(egui::RichText::new(self.range.label().to_uppercase()).size(9.0).strong().color(MUTED));});});
                             ui.add_space(5.0); draw_flow(ui,&self.data,false);
                             });
-                            egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(&mut cols[1],|ui| {
+                            egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).stroke(Stroke::new(1.0_f32,BORDER)).show(&mut cols[1],|ui| {
                                 ui.horizontal(|ui| {ui.label(egui::RichText::new("Répartition").size(17.0).strong().color(TEXT)); ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.label(egui::RichText::new(fmt_kwh(house)).strong().color(CYAN));});});
                                 ui.add_space(13.0);
                                 energy_row(ui,"Solaire",solar,ORANGE,house);
@@ -654,13 +656,13 @@ impl eframe::App for HomeApp {
                             stat_card(&mut cols[2],"Coût électricité",fmt_eur(money(&self.data)),"coût net estimé",PINK);
                         });
                         ui.add_space(14.0);
-                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui| {
+                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui,|ui| {
                             ui.horizontal(|ui| {ui.label(egui::RichText::new("Électricité sur la journée").size(17.0).strong().color(TEXT));ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {pill(ui,"kWh",true);});});
                             ui.add_space(10.0);draw_chart(ui,&self.data,300.0,false);
                             ui.horizontal_wrapped(|ui| {legend(ui,"Maison",CYAN);legend(ui,"Solaire",ORANGE);legend(ui,"Réseau",BLUE);legend(ui,"Batterie",CYAN);legend(ui,"Exporté",PURPLE);});
                         });
                         ui.add_space(14.0);
-                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui| {
+                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui,|ui| {
                             ui.label(egui::RichText::new("Sources d’électricité").size(17.0).strong().color(TEXT));
                             ui.add_space(8.0);
                             for (name,value) in source_values(&self.data,"grid","stat_energy_from") { source_row(ui,&name,"Importation réseau",value,BLUE,fmt_eur(money(&self.data))); }
@@ -677,12 +679,12 @@ impl eframe::App for HomeApp {
                             stat_card(&mut cols[2],"Batterie",live_battery(&self.data),"état de charge",PURPLE);
                         });
                         ui.add_space(14.0);
-                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui|{
+                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui,|ui|{
                             ui.horizontal(|ui|{ui.label(egui::RichText::new("Flux d’électricité en direct").size(17.0).strong().color(TEXT));ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{ui.label(egui::RichText::new("WATTS INSTANTANÉS").size(9.0).strong().color(MUTED));});});
                             ui.add_space(2.0);draw_flow(ui,&self.data,true);
                         });
                         ui.add_space(14.0);
-                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui| {
+                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui,|ui| {
                             ui.label(egui::RichText::new("Profil de puissance").size(17.0).strong().color(TEXT));
                             ui.label(egui::RichText::new("Puissance actuelle et évolution récente").size(11.0).color(MUTED));
                             ui.add_space(10.0);draw_chart(ui,&self.data,300.0,true);
@@ -712,7 +714,7 @@ impl eframe::App for HomeApp {
                                     let state=entity["state"].as_str().unwrap_or("unknown").to_string();
                                     let active=matches!(state.as_str(),"on"|"open"|"opening"|"unlocked"|"playing"|"heat"|"cool"|"fan_only");
                                     let mut command=None;
-                                    egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).stroke(Stroke::new(1.0_f32,Color32::from_rgb(225,227,219))).show(ui,|ui|{
+                                    egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui,|ui|{
                                         ui.set_min_width(210.0); ui.set_min_height(114.0);
                                         ui.horizontal(|ui|{
                                             ui.label(egui::RichText::new(device_icon(&domain)).size(22.0).color(if active {CYAN}else{MUTED}));
@@ -741,7 +743,7 @@ impl eframe::App for HomeApp {
                         }
                     }
                     Tab::Settings => {
-                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,Color32::from_rgb(225,227,219))).show(ui,|ui|{
+                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(20)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui,|ui|{
                             ui.label(egui::RichText::new("Serveurs Home Assistant").size(18.0).strong().color(TEXT));
                             ui.label(egui::RichText::new("Enregistre plusieurs adresses pour accéder au même serveur depuis différents réseaux.").size(11.0).color(MUTED));
                             ui.add_space(12.0);
@@ -835,3 +837,4 @@ fn main()->eframe::Result<()> {
     let viewport=egui::ViewportBuilder::default().with_title("MaisonFlux").with_inner_size([1220.0,680.0]).with_min_inner_size([900.0,600.0]).with_icon(icon);
     eframe::run_native("MaisonFlux",eframe::NativeOptions{viewport,..Default::default()},Box::new(|_cc|Ok(Box::<HomeApp>::default())))
 }
+
