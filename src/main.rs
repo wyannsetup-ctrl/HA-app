@@ -382,71 +382,100 @@ fn cubic_point(a:Pos2,b:Pos2,c:Pos2,d:Pos2,t:f32)->Pos2 {
         u*u*u*a.y+3.0*u*u*t*b.y+3.0*u*t*t*c.y+t*t*t*d.y)
 }
 
-fn draw_flow(ui: &mut egui::Ui, data: &EnergyData) {
-    let ctx=ui.ctx().clone();ctx.request_repaint_after(std::time::Duration::from_millis(40));
-    let phase=ctx.input(|input|input.time);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 345.0), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    let center = rect.center();
-    let solar = energy_sum(data, "solar", "stat_energy_from");
-    let grid = energy_sum(data, "grid", "stat_energy_from");
-    let grid_export = energy_sum(data, "grid", "stat_energy_to");
-    let battery_in = energy_sum(data, "battery", "stat_energy_to");
-    let battery_out = energy_sum(data, "battery", "stat_energy_from");
-    let mut home = energy_sum(data, "home", "stat_energy_to");
-    if home == 0.0 { home = (solar + grid + battery_out - grid_export - battery_in).max(0.0); }
-    let points = [
-        (Pos2::new(rect.left() + 105.0, center.y), "RÉSEAU", grid, BLUE),
-        (Pos2::new(center.x, rect.top() + 69.0), "SOLAIRE", solar, ORANGE),
-        (Pos2::new(rect.right() - 105.0, center.y), "MAISON", home, CYAN),
-        (Pos2::new(center.x, rect.bottom() - 69.0), "BATTERIE", battery_out - battery_in, PURPLE),
-    ];
-    for (index, (pos, _, _value, color)) in points.iter().enumerate() {
-        if index != 2 {
-            let target = points[2].0;
-            let reverse=(index==0 && grid_export>grid)||(index==3 && battery_in>battery_out);
-            let (origin,destination)=if reverse {(target,*pos)}else{(*pos,target)};
-            let direction=(destination-origin).normalized();
-            let normal=Vec2::new(-direction.y,direction.x);
-            let source_radius=if index==2 {53.0}else{45.0};
-            let start=origin+direction*(source_radius+5.0);
-            let end=destination-direction*(53.0+5.0);
-            let delta=end-start;
-            let bow=match index {0=>-10.0,1=>10.0,_=>-10.0};
-            let c1=start+delta*0.32+normal*bow;
-            let c2=start+delta*0.68+normal*bow;
-            let route=(0..=48).map(|step|cubic_point(start,c1,c2,end,step as f32/48.0)).collect::<Vec<_>>();
-            painter.add(egui::Shape::line(route.clone(),Stroke::new(1.4_f32,color.gamma_multiply(0.22))));
-
-            let progress=(phase*0.17+index as f64*0.19).fract() as f32;
-            let trail_len=0.19_f32;
-            let trail_start=(progress-trail_len).max(0.0);
-            let trail=(0..=12).map(|step|{
-                let t=trail_start+(progress-trail_start)*step as f32/12.0;
-                cubic_point(start,c1,c2,end,t)
-            }).collect::<Vec<_>>();
-            painter.add(egui::Shape::line(trail.clone(),Stroke::new(7.0_f32,color.gamma_multiply(0.10))));
-            for segment in 0..trail.len()-1 {
-                let alpha=45+segment as u8*13;
-                painter.line_segment([trail[segment],trail[segment+1]],Stroke::new(1.5_f32,Color32::from_rgba_unmultiplied(color.r(),color.g(),color.b(),alpha)));
-            }
-            let tip=cubic_point(start,c1,c2,end,progress);
-            painter.circle_filled(tip,2.1,*color);
-            let tangent=(cubic_point(start,c1,c2,end,(progress+0.01).fract())-tip).normalized();
-            let wing=Vec2::new(-tangent.y,tangent.x)*3.2;
-            painter.line_segment([tip-tangent*5.5-wing,tip],Stroke::new(1.2_f32,*color));
-            painter.line_segment([tip-tangent*5.5+wing,tip],Stroke::new(1.2_f32,*color));
+fn flow_icon(painter:&egui::Painter,center:Pos2,index:usize,color:Color32){
+    let stroke=Stroke::new(1.8_f32,color);
+    match index {
+        0=>{
+            let p=[Pos2::new(center.x-4.0,center.y-11.0),Pos2::new(center.x+3.0,center.y-2.0),Pos2::new(center.x-2.0,center.y-2.0),Pos2::new(center.x+4.0,center.y+10.0),Pos2::new(center.x-5.0,center.y+1.0),Pos2::new(center.x,center.y+1.0),Pos2::new(center.x-4.0,center.y-11.0)];
+            painter.add(egui::Shape::line(p.to_vec(),stroke));
+        }
+        1=>{
+            painter.circle_stroke(center,5.0,stroke);
+            for n in 0..8 {let a=n as f32*std::f32::consts::TAU/8.0;let dir=Vec2::new(a.cos(),a.sin());painter.line_segment([center+dir*8.0,center+dir*11.0],stroke);}
+        }
+        2=>{
+            let roof=[Pos2::new(center.x-10.0,center.y),Pos2::new(center.x,center.y-9.0),Pos2::new(center.x+10.0,center.y),Pos2::new(center.x+10.0,center.y+9.0),Pos2::new(center.x-10.0,center.y+9.0),Pos2::new(center.x-10.0,center.y)];
+            painter.add(egui::Shape::line(roof.to_vec(),stroke));
+            painter.line_segment([Pos2::new(center.x-3.0,center.y+9.0),Pos2::new(center.x-3.0,center.y+2.0)],stroke);
+            painter.line_segment([Pos2::new(center.x+3.0,center.y+9.0),Pos2::new(center.x+3.0,center.y+2.0)],stroke);
+            painter.line_segment([Pos2::new(center.x-3.0,center.y+2.0),Pos2::new(center.x+3.0,center.y+2.0)],stroke);
+        }
+        _=>{
+            let body=Rect::from_center_size(center,Vec2::new(17.0,19.0));
+            painter.rect_stroke(body,CornerRadius::same(3),stroke,egui::StrokeKind::Inside);
+            painter.rect_filled(Rect::from_center_size(Pos2::new(center.x,center.y-11.0),Vec2::new(7.0,3.0)),CornerRadius::same(1),color);
+            painter.rect_filled(Rect::from_min_size(Pos2::new(center.x-5.0,center.y-5.0),Vec2::new(10.0,9.0)),CornerRadius::same(2),color.gamma_multiply(0.55));
         }
     }
-    for (index, (pos, label, value, color)) in points.iter().enumerate() {
-        let radius = if index == 2 { 53.0 } else { 45.0 };
-        painter.circle_filled(*pos, radius+7.0, PANEL_ALT);
-        painter.circle_stroke(*pos, radius, Stroke::new(3.0_f32,*color));
-        painter.text(*pos + Vec2::new(0.0,-11.0), egui::Align2::CENTER_CENTER, match index {0=>"R",1=>"S",2=>"M",_=>"B"}, FontId::proportional(22.0), *color);
-        painter.text(*pos + Vec2::new(0.0,17.0), egui::Align2::CENTER_CENTER, fmt_kwh(*value), FontId::proportional(12.0), TEXT);
-        painter.text(*pos + Vec2::new(0.0,radius+24.0), egui::Align2::CENTER_CENTER, *label, FontId::proportional(10.0), MUTED);
+}
+
+fn draw_flow(ui: &mut egui::Ui, data: &EnergyData, live:bool) {
+    let ctx=ui.ctx().clone();ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    let phase=ctx.input(|input|input.time);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 300.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let center=rect.center();
+    let (solar,grid,grid_export,battery_in,battery_out,home)=if live {
+        let solar=live_rate_watts(data,"solar").unwrap_or(0.0)/1000.0;
+        let grid=live_rate_watts(data,"grid").unwrap_or(0.0)/1000.0;
+        let battery=live_rate_watts(data,"battery").unwrap_or(0.0)/1000.0;
+        let home=live_rate_watts(data,"home").unwrap_or(solar+grid+battery).max(0.0);
+        (solar,grid.max(0.0),(-grid).max(0.0),(-battery).max(0.0),battery.max(0.0),home)
+    }else{
+        let solar=energy_sum(data,"solar","stat_energy_from");
+        let grid=energy_sum(data,"grid","stat_energy_from");
+        let grid_export=energy_sum(data,"grid","stat_energy_to");
+        let battery_in=energy_sum(data,"battery","stat_energy_to");
+        let battery_out=energy_sum(data,"battery","stat_energy_from");
+        let home=energy_sum(data,"home","stat_energy_to");
+        (solar,grid,grid_export,battery_in,battery_out,if home>0.0{home}else{(solar+grid+battery_out-grid_export-battery_in).max(0.0)})
+    };
+    let positions=[Pos2::new(rect.left()+82.0,center.y),Pos2::new(center.x,rect.top()+49.0),Pos2::new(rect.right()-82.0,center.y),Pos2::new(center.x,rect.bottom()-55.0)];
+    let labels=["RÉSEAU","SOLAIRE","MAISON","BATTERIE"];
+    let colors=[BLUE,ORANGE,CYAN,PURPLE];
+    let values=[if grid_export>grid{grid_export}else{grid},solar,home,(battery_out-battery_in).abs()];
+    let radii=[37.0_f32,37.0,43.0,37.0];
+
+    for index in [0_usize,1,3] {
+        let reverse=match index{0=>grid_export>grid,3=>battery_in>battery_out,_=>false};
+        let (origin,destination)=if reverse{(positions[2],positions[index])}else{(positions[index],positions[2])};
+        let direct=(destination-origin).normalized();
+        let normal=Vec2::new(-direct.y,direct.x);
+        let start=origin+direct*(radii[index]+5.0);
+        let end=destination-direct*(radii[2]+5.0);
+        let delta=end-start;
+        let bow=if index==1{8.0}else if index==3{-8.0}else{0.0};
+        let c1=start+delta*0.34+normal*bow;
+        let c2=start+delta*0.66+normal*bow;
+        let route=(0..=40).map(|step|cubic_point(start,c1,c2,end,step as f32/40.0)).collect::<Vec<_>>();
+        painter.add(egui::Shape::line(route.clone(),Stroke::new(1.2_f32,Color32::from_rgb(220,224,216))));
+        let active=if live{values[index]>0.008}else{values[index]>0.005};
+        if active {
+            let progress=(phase*0.12+index as f64*0.27).fract() as f32;
+            let tail=(progress-0.13).max(0.0);
+            let streak=(0..=10).map(|n|cubic_point(start,c1,c2,end,tail+(progress-tail)*n as f32/10.0)).collect::<Vec<_>>();
+            painter.add(egui::Shape::line(streak.clone(),Stroke::new(5.5_f32,colors[index].gamma_multiply(0.12))));
+            for segment in 0..streak.len()-1 {
+                let alpha=55+segment as u8*17;
+                painter.line_segment([streak[segment],streak[segment+1]],Stroke::new(1.7_f32,Color32::from_rgba_unmultiplied(colors[index].r(),colors[index].g(),colors[index].b(),alpha)));
+            }
+            painter.circle_filled(cubic_point(start,c1,c2,end,progress),2.3,colors[index]);
+        }
     }
-    let _ = (grid_export, battery_in);
+
+    for index in 0..4 {
+        let pos=positions[index];let color=colors[index];let radius=radii[index];
+        painter.circle_filled(pos,radius+5.0,PANEL_ALT);
+        painter.circle_filled(pos,radius,PANEL);
+        painter.circle_stroke(pos,radius,Stroke::new(1.35_f32,color.gamma_multiply(0.78)));
+        flow_icon(&painter,pos+Vec2::new(0.0,-8.0),index,color);
+        let value=if live {
+            let watts=values[index]*1000.0;
+            if watts>=1000.0{format!("{:.1} kW",watts/1000.0)}else{format!("{watts:.0} W")}
+        }else{format!("{:.2} kWh",values[index])};
+        painter.text(pos+Vec2::new(0.0,16.0),egui::Align2::CENTER_CENTER,value,FontId::proportional(10.5),TEXT);
+        painter.text(pos+Vec2::new(0.0,radius+15.0),egui::Align2::CENTER_CENTER,labels[index],FontId::proportional(9.0),MUTED);
+    }
 }
 
 fn draw_chart(ui: &mut egui::Ui, data: &EnergyData, height: f32, power: bool) {
@@ -601,7 +630,7 @@ impl eframe::App for HomeApp {
                         ui.columns(2,|cols| {
                             egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(&mut cols[0],|ui| {
                                 ui.horizontal(|ui| {ui.label(egui::RichText::new("Flux d’énergie").size(17.0).strong().color(TEXT)); ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.label(egui::RichText::new(self.range.label().to_uppercase()).size(9.0).strong().color(MUTED));});});
-                            ui.add_space(5.0); draw_flow(ui,&self.data);
+                            ui.add_space(5.0); draw_flow(ui,&self.data,false);
                             });
                             egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(&mut cols[1],|ui| {
                                 ui.horizontal(|ui| {ui.label(egui::RichText::new("Répartition").size(17.0).strong().color(TEXT)); ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.label(egui::RichText::new(fmt_kwh(house)).strong().color(CYAN));});});
@@ -646,6 +675,11 @@ impl eframe::App for HomeApp {
                             stat_card(&mut cols[0],"Puissance maison",house_power,house_note,CYAN);
                             stat_card(&mut cols[1],"Puissance solaire",live_power(&self.data,"solar"),"production actuelle",ORANGE);
                             stat_card(&mut cols[2],"Batterie",live_battery(&self.data),"état de charge",PURPLE);
+                        });
+                        ui.add_space(14.0);
+                        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui|{
+                            ui.horizontal(|ui|{ui.label(egui::RichText::new("Flux d’électricité en direct").size(17.0).strong().color(TEXT));ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{ui.label(egui::RichText::new("WATTS INSTANTANÉS").size(9.0).strong().color(MUTED));});});
+                            ui.add_space(2.0);draw_flow(ui,&self.data,true);
                         });
                         ui.add_space(14.0);
                         egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(16)).show(ui,|ui| {
