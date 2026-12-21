@@ -837,7 +837,8 @@ impl eframe::App for HomeApp {
                                         ui.add_space(7.0);
                                         ui.horizontal_wrapped(|ui|{
                                             match domain.as_str(){
-                                                "light"|"switch"|"fan"=>{let label=if active {"Éteindre"}else{"Allumer"};if action_button(ui,label){commands.push(("toggle".into(),json!({})));}},
+                                                "light"=>{let (label,service)=if state=="on"{("Éteindre","turn_off")}else{("Allumer","turn_on")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
+                                                "switch"|"fan"=>{let label=if active {"Éteindre"}else{"Allumer"};if action_button(ui,label){commands.push(("toggle".into(),json!({})));}},
                                                 "cover"=>{let (label,service)=if state=="closed" {("Ouvrir","open_cover")}else if state=="opening"||state=="closing" {("Arrêter","stop_cover")}else{("Fermer","close_cover")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
                                                 "climate"=>{let (label,service)=if state=="off" {("Activer","turn_on")}else{("Arrêter","turn_off")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
                                                 "lock"=>{let (label,service)=if state=="locked" {("Déverrouiller","unlock")}else{("Verrouiller","lock")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
@@ -847,14 +848,19 @@ impl eframe::App for HomeApp {
                                             }
                                             if matches!(domain.as_str(),"light"|"cover"|"fan"|"climate"|"media_player"|"vacuum") && ui.button(if expanded{"− Options"}else{"+ Options"}).clicked(){toggle_options=true;}
                                         });
+                                        if domain=="light" {
+                                            ui.add_space(5.0);
+                                            ui.horizontal_wrapped(|ui|{
+                                                ui.label(egui::RichText::new("Luminosité").size(10.0).color(MUTED));
+                                                for pct in [25,50,75,100] { if ui.small_button(format!("{pct} %")).clicked(){commands.push(("turn_on".into(),json!({"brightness_pct":pct})));} }
+                                            });
+                                        }
                                         if expanded {
                                             ui.add_space(10.0);
                                             let (rule,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),1.0),egui::Sense::hover());ui.painter().rect_filled(rule,0.0,BORDER);
                                             ui.add_space(8.0);
                                             match domain.as_str(){
                                                 "light"=>{
-                                                    ui.label(egui::RichText::new("Luminosité").size(10.0).color(MUTED));
-                                                    ui.horizontal_wrapped(|ui|for pct in [10,25,50,75,100]{if ui.small_button(format!("{pct} %")).clicked(){commands.push(("turn_on".into(),json!({"brightness_pct":pct})));}});
                                                     let modes=entity["attributes"]["supported_color_modes"].as_array().or_else(||entity["attributes"]["color_modes"].as_array());
                                                     if modes.is_some_and(|m|m.iter().any(|v|v.as_str().is_some_and(|s|s.contains("color_temp")))){
                                                         ui.label(egui::RichText::new("Teinte blanche").size(10.0).color(MUTED));
