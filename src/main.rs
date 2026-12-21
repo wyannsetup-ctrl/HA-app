@@ -802,17 +802,18 @@ impl eframe::App for HomeApp {
                                     let state=entity["state"].as_str().unwrap_or("unknown").to_string();
                                     let active=matches!(state.as_str(),"on"|"open"|"opening"|"unlocked"|"playing"|"heat"|"cool"|"fan_only");
                                     let mut command=None;
-                                    egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui,|ui|{
-                                        ui.set_min_width(210.0); ui.set_min_height(114.0);
+                                    egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,if active{CYAN.gamma_multiply(0.35)}else{BORDER})).show(ui,|ui|{
+                                        ui.set_min_width(210.0); ui.set_min_height(126.0);
                                         ui.horizontal(|ui|{
                                             device_icon(ui,&domain,if active {CYAN}else{MUTED});
                                             ui.vertical(|ui|{ui.label(egui::RichText::new(friendly_name(entity)).strong().color(TEXT));ui.label(egui::RichText::new(device_label(&domain)).size(10.0).color(MUTED));});
                                         });
-                                        ui.add_space(8.0);
+                                        ui.add_space(12.0);
+                                        ui.add_space(6.0);
                                         ui.horizontal(|ui|{
-                                            let (indicator,_)=ui.allocate_exact_size(Vec2::splat(10.0),egui::Sense::hover());
-                                            ui.painter().circle_filled(indicator.center(),3.5,if active {CYAN}else{MUTED.gamma_multiply(0.65)});
-                                            ui.label(egui::RichText::new(human_state(&state)).size(11.0).color(if active {CYAN}else{MUTED}));
+                                            egui::Frame::new().fill(if active{CYAN.gamma_multiply(0.14)}else{PANEL_ALT}).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(9,6)).show(ui,|ui|{
+                                                ui.horizontal(|ui|{let (dot,_)=ui.allocate_exact_size(Vec2::splat(10.0),egui::Sense::hover());ui.painter().circle_filled(dot.center(),3.0,if active{CYAN}else{MUTED.gamma_multiply(0.7)});ui.label(egui::RichText::new(human_state(&state)).size(10.0).strong().color(if active{CYAN}else{MUTED}));});
+                                            });
                                             ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{
                                                 match domain.as_str(){
                                                     "light"|"switch"|"fan"=>{let label=if active {"Éteindre"}else{"Allumer"};if action_button(ui,label){command=Some((domain.clone(),"toggle".to_string()));}},
