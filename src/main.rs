@@ -414,6 +414,18 @@ fn device_icon(ui:&mut egui::Ui,domain:&str,color:Color32){
     }
 }
 fn human_state(state:&str)->&'static str {match state {"on"=>"Allumé","off"=>"Éteint","open"=>"Ouvert","closed"=>"Fermé","opening"=>"En ouverture","closing"=>"En fermeture","locked"=>"Verrouillé","unlocked"=>"Déverrouillé","playing"=>"En lecture","paused"=>"En pause","unavailable"=>"Indisponible","unknown"=>"Inconnu",_=>"Actif"}}
+fn device_detail(entity:&Value,domain:&str)->Option<String>{
+    let attrs=&entity["attributes"];
+    match domain {
+        "light"=>number(&attrs["brightness"]).map(|v|format!("{:.0} %",(v/255.0*100.0).round())),
+        "cover"=>number(&attrs["current_position"]).map(|v|format!("Position · {:.0} %",v)),
+        "fan"=>number(&attrs["percentage"]).map(|v|format!("Vitesse · {:.0} %",v)),
+        "climate"=>number(&attrs["current_temperature"]).map(|v|format!("Ambiante · {v:.1} °C")),
+        "media_player"=>number(&attrs["volume_level"]).map(|v|format!("Volume · {:.0} %",v*100.0)),
+        "vacuum"=>number(&attrs["battery_level"]).map(|v|format!("Batterie · {:.0} %",v)),
+        _=>None,
+    }
+}
 
 fn stat_card(ui: &mut egui::Ui, label: &str, value: String, note: &str, color: Color32) {
     egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui, |ui| {
@@ -813,14 +825,14 @@ impl eframe::App for HomeApp {
                                     let mut commands=Vec::<(String,Value)>::new();
                                     let mut toggle_options=false;
                                     egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,if active{CYAN.gamma_multiply(0.35)}else{BORDER})).show(ui,|ui|{
-                                        ui.set_min_width(210.0); ui.set_min_height(if expanded {230.0}else{126.0});
+                                        ui.set_min_width(210.0); ui.set_min_height(if expanded {250.0}else{146.0});
                                         ui.horizontal(|ui|{
                                             device_icon(ui,&domain,if active {CYAN}else{MUTED});
                                             ui.vertical(|ui|{ui.label(egui::RichText::new(friendly_name(entity)).strong().color(TEXT));ui.label(egui::RichText::new(device_label(&domain)).size(10.0).color(MUTED));});
                                         });
                                         ui.add_space(10.0);
-                                        egui::Frame::new().fill(if active{CYAN.gamma_multiply(0.14)}else{PANEL_ALT}).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(9,6)).show(ui,|ui|{
-                                            ui.horizontal(|ui|{let (dot,_)=ui.allocate_exact_size(Vec2::splat(10.0),egui::Sense::hover());ui.painter().circle_filled(dot.center(),3.0,if active{CYAN}else{MUTED.gamma_multiply(0.7)});ui.label(egui::RichText::new(human_state(&state)).size(10.0).strong().color(if active{CYAN}else{MUTED}));});
+                                        egui::Frame::new().fill(if active{CYAN.gamma_multiply(0.14)}else{PANEL_ALT}).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10,7)).show(ui,|ui|{
+                                            ui.horizontal_wrapped(|ui|{let (dot,_)=ui.allocate_exact_size(Vec2::splat(10.0),egui::Sense::hover());ui.painter().circle_filled(dot.center(),3.0,if active{CYAN}else{MUTED.gamma_multiply(0.7)});ui.label(egui::RichText::new(human_state(&state)).size(11.0).strong().color(if active{CYAN}else{MUTED}));if let Some(detail)=device_detail(entity,&domain){ui.add_space(6.0);ui.label(egui::RichText::new(detail).size(10.0).color(MUTED));}});
                                         });
                                         ui.add_space(7.0);
                                         ui.horizontal_wrapped(|ui|{
