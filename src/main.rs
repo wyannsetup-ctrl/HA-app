@@ -845,7 +845,7 @@ impl eframe::App for HomeApp {
                                     let mut commands=Vec::<(String,Value)>::new();
                                     let mut toggle_options=false;
                                     egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,if active{CYAN.gamma_multiply(0.35)}else{BORDER})).show(ui,|ui|{
-                                        ui.set_min_width(210.0); ui.set_min_height(if expanded {250.0}else{146.0});
+                                        ui.set_min_width(ui.available_width().max(210.0)); ui.set_min_height(if expanded {250.0}else{146.0});
                                         ui.horizontal(|ui|{
                                             device_icon(ui,&domain,if active {CYAN}else{MUTED});
                                             ui.vertical(|ui|{ui.label(egui::RichText::new(friendly_name(entity)).strong().color(TEXT));ui.label(egui::RichText::new(device_label(&domain)).size(10.0).color(MUTED));});
