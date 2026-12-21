@@ -818,8 +818,9 @@ impl eframe::App for HomeApp {
                                 ui.vertical_centered(|ui|{ui.label(egui::RichText::new("Aucun appareil pilotable trouvé").size(17.0).strong().color(TEXT));ui.add_space(6.0);ui.label(egui::RichText::new("Les lumières, prises, volets et autres entités seront affichés ici.").color(MUTED));});
                             });
                         } else {
-                            egui::Grid::new("maisonflux_device_grid").num_columns(2).spacing([14.0,14.0]).show(ui,|ui|{
+                            ui.columns(2,|columns|{
                                 for (index,entity) in devices.iter().enumerate() {
+                                    let ui=&mut columns[index%2];
                                     let id=entity["entity_id"].as_str().unwrap_or("").to_string();
                                     let domain=device_domain(entity).to_string();
                                     let state=entity["state"].as_str().unwrap_or("unknown").to_string();
@@ -934,7 +935,7 @@ impl eframe::App for HomeApp {
                                     });
                                     if toggle_options {self.expanded_device=if expanded{None}else{Some(id.clone())};}
                                     for (service,extra) in commands {self.control_device(&id,&domain,&service,extra);}
-                                    if index%2==1 {ui.end_row();}
+                                    ui.add_space(12.0);
                                 }
                             });
                         }
