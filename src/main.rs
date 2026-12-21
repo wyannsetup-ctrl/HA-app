@@ -334,7 +334,7 @@ impl HomeApp {
         self.message = "Chargement des statistiques d’énergie…".into();
         match load_energy_data(&self.url, &self.token, self.range) {
             Ok(data) => {
-                self.devices=data.devices.clone(); self.data = data; self.connected = true;
+                self.devices=data.devices.iter().filter(|entity|is_device(entity)).cloned().collect(); self.data = data; self.connected = true;
                 if let Err(error)=self.save_current_server(){self.message=format!("Connexion réussie; sauvegarde impossible : {error}");return;}
                 self.message = format!("Données actualisées à {}", self.data.refreshed);
             }
@@ -367,7 +367,7 @@ impl HomeApp {
 
 fn device_domain(entity:&Value)->&str {entity["entity_id"].as_str().unwrap_or("").split('.').next().unwrap_or("")}
 fn friendly_name(entity:&Value)->&str {entity["attributes"]["friendly_name"].as_str().unwrap_or(entity["entity_id"].as_str().unwrap_or("Appareil"))}
-fn is_device(entity:&Value)->bool {matches!(device_domain(entity),"light"|"switch"|"cover"|"fan"|"climate"|"lock"|"media_player"|"vacuum")}
+fn is_device(entity:&Value)->bool {matches!(device_domain(entity),"light"|"switch"|"cover") && !matches!(entity["state"].as_str().unwrap_or("unknown"),"unavailable"|"unknown")}
 fn device_label(domain:&str)->&'static str {match domain {"light"=>"Lumière","switch"=>"Prise / interrupteur","cover"=>"Volet roulant","fan"=>"Ventilateur","climate"=>"Climatisation","lock"=>"Serrure","media_player"=>"Multimédia","vacuum"=>"Aspirateur",_=>"Appareil"}}
 fn device_icon(ui:&mut egui::Ui,domain:&str,color:Color32){
     let (tile,_)=ui.allocate_exact_size(Vec2::splat(40.0),egui::Sense::hover());
@@ -453,11 +453,11 @@ fn paint_color_wheel(ui:&mut egui::Ui,rgb:&mut [u8;3])->bool{
     }
     painter.add(egui::Shape::mesh(mesh));
     let selecting=(response.dragged()||response.clicked())||(response.hovered()&&ui.input(|input|input.pointer.button_down(egui::PointerButton::Primary)));
-    let mut changed=false;
-    if selecting {if let Some(p)=response.interact_pointer_pos(){let delta=p-center;let saturation=(delta.length()/radius).clamp(0.0,1.0);*rgb=hsv_rgb(delta.y.atan2(delta.x).to_degrees(),saturation);changed=true;}}
+    let mut inside=false;
+    if selecting {if let Some(p)=response.interact_pointer_pos(){let delta=p-center;if delta.length()<=radius{let saturation=(delta.length()/radius).clamp(0.0,1.0);*rgb=hsv_rgb(delta.y.atan2(delta.x).to_degrees(),saturation);inside=true;}}}
     let (hue,saturation)=rgb_hsv(*rgb);let angle=hue.to_radians();let marker=center+Vec2::new(angle.cos(),angle.sin())*(radius*saturation);
     painter.circle_filled(marker,7.0,Color32::WHITE);painter.circle_stroke(marker,7.0,Stroke::new(2.0_f32,BG));
-    changed
+    inside&&(response.clicked()||response.drag_stopped())
 }
 
 fn stat_card(ui: &mut egui::Ui, label: &str, value: String, note: &str, color: Color32) {
@@ -954,8 +954,9 @@ impl eframe::App for HomeApp {
                                                     "light"=>{
                                                         if supports_brightness {ui.horizontal_wrapped(|ui|{ui.label("Luminosité");ui.add(egui::DragValue::new(&mut self.device_number_input).range(1.0..=100.0).speed(1.0).suffix(" %"));if ui.button("Appliquer").clicked(){commands.push(("turn_on".into(),json!({"brightness_pct":self.device_number_input.round()})));}});}
                                                         if supports_rgb {ui.horizontal(|ui|{
-                                                            let wheel_changed=paint_color_wheel(ui,&mut self.device_rgb_input);
-                                                            if wheel_changed {let (hue,saturation)=rgb_hsv(self.device_rgb_input);self.device_hue_input=hue as f64;self.device_saturation_input=(saturation*100.0) as f64;}
+                                                            let wheel_committed=paint_color_wheel(ui,&mut self.device_rgb_input);
+                                                            let (hue,saturation)=rgb_hsv(self.device_rgb_input);self.device_hue_input=hue as f64;self.device_saturation_input=(saturation*100.0) as f64;
+                                                            if wheel_committed {commands.push(("turn_on".into(),json!({"rgb_color":self.device_rgb_input})));}
                                                             ui.add_space(8.0);
                                                             ui.vertical(|ui|{
                                                                 ui.label(egui::RichText::new("COULEUR").size(9.0).strong().color(MUTED));
@@ -968,7 +969,7 @@ impl eframe::App for HomeApp {
                                                                 ui.horizontal(|ui|{ui.label("V");rgb_changed|=ui.add(egui::DragValue::new(&mut self.device_rgb_input[1]).range(0..=255).speed(1)).changed();});
                                                                 ui.horizontal(|ui|{ui.label("B");rgb_changed|=ui.add(egui::DragValue::new(&mut self.device_rgb_input[2]).range(0..=255).speed(1)).changed();});
                                                                 if rgb_changed {let (hue,saturation)=rgb_hsv(self.device_rgb_input);self.device_hue_input=hue as f64;self.device_saturation_input=(saturation*100.0) as f64;}
-                                                                if ui.button("Appliquer couleur").clicked(){commands.push(("turn_on".into(),json!({"rgb_color":self.device_rgb_input})));}
+                                                                if ui.button("Appliquer RVB").clicked(){commands.push(("turn_on".into(),json!({"rgb_color":self.device_rgb_input})));}
                                                             });
                                                         });}
                                                     },
