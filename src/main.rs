@@ -65,6 +65,7 @@ struct HomeApp {
     devices: Vec<Value>,
     device_filter: String,
     device_message: String,
+    expanded_device: Option<String>,
     range: EnergyRange,
     servers: Vec<ServerProfile>,
     server_name: String,
@@ -300,7 +301,7 @@ impl Default for HomeApp {
         }else{load_token(&url).unwrap_or_default()};
         let range=if Local::now().hour()<4 {EnergyRange::Yesterday}else{EnergyRange::Today};
         let name=if selected.name.is_empty(){"Mon serveur Home Assistant".into()}else{selected.name};
-        let mut app=Self { url:url.clone(), token, message: "Connecte Home Assistant pour charger les données Énergie.".into(), connected: false, data: EnergyData::default(), tab: Tab::Overview, devices: Vec::new(), device_filter:String::new(), device_message:String::new(), range, servers:settings.servers, server_name:name.clone(), server_name_input:name };
+        let mut app=Self { url:url.clone(), token, message: "Connecte Home Assistant pour charger les données Énergie.".into(), connected: false, data: EnergyData::default(), tab: Tab::Overview, devices: Vec::new(), device_filter:String::new(), device_message:String::new(), expanded_device:None, range, servers:settings.servers, server_name:name.clone(), server_name_input:name };
         if !app.url.trim().is_empty() && !app.token.trim().is_empty() {app.connect();}
         app
     }
@@ -336,10 +337,12 @@ impl HomeApp {
         }
     }
 
-    fn control_device(&mut self, entity_id: &str, domain: &str, service: &str) {
+    fn control_device(&mut self, entity_id: &str, domain: &str, service: &str, extra:Value) {
+        let mut payload=extra.as_object().cloned().unwrap_or_default();
+        payload.insert("entity_id".into(),json!(entity_id));
         let response=reqwest::blocking::Client::new()
             .post(format!("{}/api/services/{domain}/{service}",self.url.trim_end_matches('/')))
-            .bearer_auth(&self.token).json(&json!({"entity_id":entity_id})).send();
+            .bearer_auth(&self.token).json(&Value::Object(payload)).send();
         match response.and_then(reqwest::blocking::Response::error_for_status) {
             Ok(_) => {
                 self.device_message=format!("Commande envoyée à {}.",entity_id);
@@ -801,9 +804,11 @@ impl eframe::App for HomeApp {
                                     let domain=device_domain(entity).to_string();
                                     let state=entity["state"].as_str().unwrap_or("unknown").to_string();
                                     let active=matches!(state.as_str(),"on"|"open"|"opening"|"unlocked"|"playing"|"heat"|"cool"|"fan_only");
-                                    let mut command=None;
+                                    let expanded=self.expanded_device.as_deref()==Some(id.as_str());
+                                    let mut commands=Vec::<(String,Value)>::new();
+                                    let mut toggle_options=false;
                                     egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,if active{CYAN.gamma_multiply(0.35)}else{BORDER})).show(ui,|ui|{
-                                        ui.set_min_width(210.0); ui.set_min_height(126.0);
+                                        ui.set_min_width(210.0); ui.set_min_height(if expanded {230.0}else{126.0});
                                         ui.horizontal(|ui|{
                                             device_icon(ui,&domain,if active {CYAN}else{MUTED});
                                             ui.vertical(|ui|{ui.label(egui::RichText::new(friendly_name(entity)).strong().color(TEXT));ui.label(egui::RichText::new(device_label(&domain)).size(10.0).color(MUTED));});
@@ -816,18 +821,44 @@ impl eframe::App for HomeApp {
                                             });
                                             ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{
                                                 match domain.as_str(){
-                                                    "light"|"switch"|"fan"=>{let label=if active {"Éteindre"}else{"Allumer"};if action_button(ui,label){command=Some((domain.clone(),"toggle".to_string()));}},
-                                                    "cover"=>{let (label,service)=if state=="closed" {("Ouvrir","open_cover")}else{("Fermer","close_cover")};if action_button(ui,label){command=Some((domain.clone(),service.into()));}},
-                                                    "climate"=>{let (label,service)=if state=="off" {("Activer","turn_on")}else{("Arrêter","turn_off")};if action_button(ui,label){command=Some((domain.clone(),service.into()));}},
-                                                    "lock"=>{let (label,service)=if state=="locked" {("Ouvrir","unlock")}else{("Verrouiller","lock")};if action_button(ui,label){command=Some((domain.clone(),service.into()));}},
-                                                    "media_player"=>if action_button(ui,"Lecture / pause"){command=Some((domain.clone(),"media_play_pause".into()));},
-                                                    "vacuum"=>if action_button(ui,"Démarrer"){command=Some((domain.clone(),"start".into()));},
+                                                    "light"|"switch"|"fan"=>{let label=if active {"Éteindre"}else{"Allumer"};if action_button(ui,label){commands.push(("toggle".into(),json!({})));}},
+                                                    "cover"=>{let (label,service)=if state=="closed" {("Ouvrir","open_cover")}else if state=="opening"||state=="closing" {("Arrêter","stop_cover")}else{("Fermer","close_cover")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
+                                                    "climate"=>{let (label,service)=if state=="off" {("Activer","turn_on")}else{("Arrêter","turn_off")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
+                                                    "lock"=>{let (label,service)=if state=="locked" {("Déverrouiller","unlock")}else{("Verrouiller","lock")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
+                                                    "media_player"=>if action_button(ui,"Lecture / pause"){commands.push(("media_play_pause".into(),json!({})));},
+                                                    "vacuum"=>{let label=if state=="cleaning" {"Pause"}else{"Démarrer"};if action_button(ui,label){commands.push((if state=="cleaning"{"pause"}else{"start"}.into(),json!({})));}},
                                                     _=>(),
                                                 }
+                                                if matches!(domain.as_str(),"light"|"cover"|"fan"|"climate"|"media_player"|"vacuum") && ui.small_button(if expanded{"Options −"}else{"Options +"}).clicked(){toggle_options=true;}
                                             });
                                         });
+                                        if expanded {
+                                            ui.add_space(10.0);
+                                            let (rule,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),1.0),egui::Sense::hover());ui.painter().rect_filled(rule,0.0,BORDER);
+                                            ui.add_space(8.0);
+                                            match domain.as_str(){
+                                                "light"=>{ui.label(egui::RichText::new("Luminosité").size(10.0).color(MUTED));ui.horizontal_wrapped(|ui|for (label,step) in [("−25 %",-25),("−10 %",-10),("+10 %",10),("+25 %",25)]{if ui.small_button(label).clicked(){commands.push(("turn_on".into(),json!({"brightness_step_pct":step})));}});},
+                                                "cover"=>{ui.label(egui::RichText::new("Position du volet").size(10.0).color(MUTED));ui.horizontal_wrapped(|ui|{if ui.small_button("Stop").clicked(){commands.push(("stop_cover".into(),json!({})));}for pos in [0,25,50,75,100]{if ui.small_button(format!("{pos} %")).clicked(){commands.push(("set_cover_position".into(),json!({"position":pos})));}}});},
+                                                "fan"=>{ui.label(egui::RichText::new("Vitesse").size(10.0).color(MUTED));ui.horizontal_wrapped(|ui|for pct in [25,50,75,100]{if ui.small_button(format!("{pct} %")).clicked(){commands.push(("set_percentage".into(),json!({"percentage":pct})));}});},
+                                                "climate"=>{let current=number(&entity["attributes"]["temperature"]).unwrap_or(20.0);ui.label(egui::RichText::new(format!("Consigne · {current:.1} °C")).size(10.0).color(MUTED));ui.horizontal_wrapped(|ui|for (label,delta) in [("−1°",-1.0),("−0,5°",-0.5),("+0,5°",0.5),("+1°",1.0)]{if ui.small_button(label).clicked(){commands.push(("set_temperature".into(),json!({"temperature":(current+delta).clamp(5.0,35.0)})));}});if let Some(modes)=entity["attributes"]["hvac_modes"].as_array(){ui.horizontal_wrapped(|ui|for mode in modes.iter().filter_map(Value::as_str){if ui.small_button(mode).clicked(){commands.push(("set_hvac_mode".into(),json!({"hvac_mode":mode})));}});}},
+                                                "media_player"=>{ui.horizontal_wrapped(|ui|{
+                                                    if ui.small_button("Volume −").clicked(){commands.push(("volume_down".into(),json!({})));}
+                                                    if ui.small_button("Volume +").clicked(){commands.push(("volume_up".into(),json!({})));}
+                                                    let muted=entity["attributes"]["is_volume_muted"].as_bool().unwrap_or(false);
+                                                    if ui.small_button(if muted{"Réactiver le son"}else{"Muet"}).clicked(){commands.push(("volume_mute".into(),json!({"is_volume_muted":!muted})));}
+                                                    if ui.small_button("Arrêter").clicked(){commands.push(("media_stop".into(),json!({})));}
+                                                });},
+                                                "vacuum"=>{ui.horizontal_wrapped(|ui|{
+                                                    for (label,service) in [("Pause","pause"),("Arrêter","stop"),("Retour à la base","return_to_base"),("Localiser","locate")] {
+                                                        if ui.small_button(label).clicked(){commands.push((service.into(),json!({})));}
+                                                    }
+                                                });},
+                                                _=>(),
+                                            }
+                                        }
                                     });
-                                    if let Some((service_domain,service))=command {self.control_device(&id,&service_domain,&service);}
+                                    if toggle_options {self.expanded_device=if expanded{None}else{Some(id.clone())};}
+                                    for (service,extra) in commands {self.control_device(&id,&domain,&service,extra);}
                                     if index%2==1 {ui.end_row();}
                                 }
                             });
