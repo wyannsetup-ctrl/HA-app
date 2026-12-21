@@ -818,24 +818,22 @@ impl eframe::App for HomeApp {
                                             device_icon(ui,&domain,if active {CYAN}else{MUTED});
                                             ui.vertical(|ui|{ui.label(egui::RichText::new(friendly_name(entity)).strong().color(TEXT));ui.label(egui::RichText::new(device_label(&domain)).size(10.0).color(MUTED));});
                                         });
-                                        ui.add_space(12.0);
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui|{
-                                            egui::Frame::new().fill(if active{CYAN.gamma_multiply(0.14)}else{PANEL_ALT}).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(9,6)).show(ui,|ui|{
-                                                ui.horizontal(|ui|{let (dot,_)=ui.allocate_exact_size(Vec2::splat(10.0),egui::Sense::hover());ui.painter().circle_filled(dot.center(),3.0,if active{CYAN}else{MUTED.gamma_multiply(0.7)});ui.label(egui::RichText::new(human_state(&state)).size(10.0).strong().color(if active{CYAN}else{MUTED}));});
-                                            });
-                                            ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{
-                                                match domain.as_str(){
-                                                    "light"|"switch"|"fan"=>{let label=if active {"Éteindre"}else{"Allumer"};if action_button(ui,label){commands.push(("toggle".into(),json!({})));}},
-                                                    "cover"=>{let (label,service)=if state=="closed" {("Ouvrir","open_cover")}else if state=="opening"||state=="closing" {("Arrêter","stop_cover")}else{("Fermer","close_cover")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
-                                                    "climate"=>{let (label,service)=if state=="off" {("Activer","turn_on")}else{("Arrêter","turn_off")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
-                                                    "lock"=>{let (label,service)=if state=="locked" {("Déverrouiller","unlock")}else{("Verrouiller","lock")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
-                                                    "media_player"=>if action_button(ui,"Lecture / pause"){commands.push(("media_play_pause".into(),json!({})));},
-                                                    "vacuum"=>{let label=if state=="cleaning" {"Pause"}else{"Démarrer"};if action_button(ui,label){commands.push((if state=="cleaning"{"pause"}else{"start"}.into(),json!({})));}},
-                                                    _=>(),
-                                                }
-                                                if matches!(domain.as_str(),"light"|"cover"|"fan"|"climate"|"media_player"|"vacuum") && ui.small_button(if expanded{"Options −"}else{"Options +"}).clicked(){toggle_options=true;}
-                                            });
+                                        ui.add_space(10.0);
+                                        egui::Frame::new().fill(if active{CYAN.gamma_multiply(0.14)}else{PANEL_ALT}).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(9,6)).show(ui,|ui|{
+                                            ui.horizontal(|ui|{let (dot,_)=ui.allocate_exact_size(Vec2::splat(10.0),egui::Sense::hover());ui.painter().circle_filled(dot.center(),3.0,if active{CYAN}else{MUTED.gamma_multiply(0.7)});ui.label(egui::RichText::new(human_state(&state)).size(10.0).strong().color(if active{CYAN}else{MUTED}));});
+                                        });
+                                        ui.add_space(7.0);
+                                        ui.horizontal_wrapped(|ui|{
+                                            match domain.as_str(){
+                                                "light"|"switch"|"fan"=>{let label=if active {"Éteindre"}else{"Allumer"};if action_button(ui,label){commands.push(("toggle".into(),json!({})));}},
+                                                "cover"=>{let (label,service)=if state=="closed" {("Ouvrir","open_cover")}else if state=="opening"||state=="closing" {("Arrêter","stop_cover")}else{("Fermer","close_cover")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
+                                                "climate"=>{let (label,service)=if state=="off" {("Activer","turn_on")}else{("Arrêter","turn_off")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
+                                                "lock"=>{let (label,service)=if state=="locked" {("Déverrouiller","unlock")}else{("Verrouiller","lock")};if action_button(ui,label){commands.push((service.into(),json!({})));}},
+                                                "media_player"=>if action_button(ui,"Lecture / pause"){commands.push(("media_play_pause".into(),json!({})));},
+                                                "vacuum"=>{let label=if state=="cleaning" {"Pause"}else{"Démarrer"};if action_button(ui,label){commands.push((if state=="cleaning"{"pause"}else{"start"}.into(),json!({})));}},
+                                                _=>(),
+                                            }
+                                            if matches!(domain.as_str(),"light"|"cover"|"fan"|"climate"|"media_player"|"vacuum") && ui.button(if expanded{"− Options"}else{"+ Options"}).clicked(){toggle_options=true;}
                                         });
                                         if expanded {
                                             ui.add_space(10.0);
