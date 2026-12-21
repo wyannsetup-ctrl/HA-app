@@ -356,7 +356,55 @@ fn device_domain(entity:&Value)->&str {entity["entity_id"].as_str().unwrap_or(""
 fn friendly_name(entity:&Value)->&str {entity["attributes"]["friendly_name"].as_str().unwrap_or(entity["entity_id"].as_str().unwrap_or("Appareil"))}
 fn is_device(entity:&Value)->bool {matches!(device_domain(entity),"light"|"switch"|"cover"|"fan"|"climate"|"lock"|"media_player"|"vacuum")}
 fn device_label(domain:&str)->&'static str {match domain {"light"=>"Lumière","switch"=>"Prise / interrupteur","cover"=>"Volet roulant","fan"=>"Ventilateur","climate"=>"Climatisation","lock"=>"Serrure","media_player"=>"Multimédia","vacuum"=>"Aspirateur",_=>"Appareil"}}
-fn device_icon(domain:&str)->&'static str {match domain {"light"=>"L","switch"=>"P","cover"=>"V","fan"=>"F","climate"=>"C","lock"=>"S","media_player"=>"M","vacuum"=>"A",_=>"•"}}
+fn device_icon(ui:&mut egui::Ui,domain:&str,color:Color32){
+    let (tile,_)=ui.allocate_exact_size(Vec2::splat(40.0),egui::Sense::hover());
+    let painter=ui.painter_at(tile);let center=tile.center();let line=Stroke::new(1.7_f32,color);
+    painter.rect_filled(tile,CornerRadius::same(11),color.gamma_multiply(0.13));
+    match domain{
+        "light"=>{
+            painter.circle_stroke(Pos2::new(center.x,center.y-3.0),6.0,line);
+            painter.line_segment([Pos2::new(center.x-3.5,center.y+2.0),Pos2::new(center.x-2.0,center.y+6.0)],line);
+            painter.line_segment([Pos2::new(center.x+3.5,center.y+2.0),Pos2::new(center.x+2.0,center.y+6.0)],line);
+            painter.line_segment([Pos2::new(center.x-2.0,center.y+6.0),Pos2::new(center.x+2.0,center.y+6.0)],line);
+            painter.line_segment([Pos2::new(center.x-1.5,center.y+9.0),Pos2::new(center.x+1.5,center.y+9.0)],line);
+        }
+        "switch"=>{
+            painter.rect_stroke(Rect::from_center_size(Pos2::new(center.x,center.y+2.0),Vec2::new(13.0,10.0)),CornerRadius::same(3),line,egui::StrokeKind::Inside);
+            painter.line_segment([Pos2::new(center.x-3.0,center.y-8.0),Pos2::new(center.x-3.0,center.y-3.0)],line);
+            painter.line_segment([Pos2::new(center.x+3.0,center.y-8.0),Pos2::new(center.x+3.0,center.y-3.0)],line);
+            painter.line_segment([Pos2::new(center.x,center.y+7.0),Pos2::new(center.x,center.y+10.0)],line);
+        }
+        "cover"=>{
+            let frame=Rect::from_center_size(center,Vec2::new(18.0,18.0));painter.rect_stroke(frame,CornerRadius::same(3),line,egui::StrokeKind::Inside);
+            for x in [-5.0,0.0,5.0]{painter.line_segment([Pos2::new(center.x+x,center.y-6.0),Pos2::new(center.x+x,center.y+6.0)],line);}
+        }
+        "fan"=>{
+            painter.circle_stroke(center,9.0,Stroke::new(1.3_f32,color.gamma_multiply(0.6)));
+            for angle in [0.0_f32,std::f32::consts::TAU/3.0,std::f32::consts::TAU*2.0/3.0]{let end=center+Vec2::new(angle.cos(),angle.sin())*7.0;painter.line_segment([center,end],line);painter.circle_filled(end,2.0,color);}
+            painter.circle_filled(center,2.1,color);
+        }
+        "climate"=>{
+            for angle in [0.0_f32,std::f32::consts::FRAC_PI_3,std::f32::consts::FRAC_PI_3*2.0]{let d=Vec2::new(angle.cos(),angle.sin())*9.0;painter.line_segment([center-d,center+d],line);}
+            painter.circle_filled(center,2.0,color);
+        }
+        "lock"=>{
+            let shackle=(0..=12).map(|n|{let a=std::f32::consts::PI+n as f32*std::f32::consts::PI/12.0;Pos2::new(center.x+a.cos()*6.0,center.y-2.0+a.sin()*6.0)}).collect::<Vec<_>>();
+            painter.add(egui::Shape::line(shackle,line));
+            painter.rect_filled(Rect::from_center_size(Pos2::new(center.x,center.y+5.0),Vec2::new(16.0,12.0)),CornerRadius::same(3),color);
+            painter.circle_filled(Pos2::new(center.x,center.y+4.0),1.5,PANEL);
+        }
+        "media_player"=>{
+            painter.rect_stroke(Rect::from_center_size(Pos2::new(center.x,center.y-1.0),Vec2::new(19.0,14.0)),CornerRadius::same(3),line,egui::StrokeKind::Inside);
+            painter.line_segment([Pos2::new(center.x-4.0,center.y+9.0),Pos2::new(center.x+4.0,center.y+9.0)],line);
+            painter.line_segment([Pos2::new(center.x,center.y+6.0),Pos2::new(center.x,center.y+9.0)],line);
+        }
+        "vacuum"=>{
+            painter.circle_stroke(center,9.0,line);painter.circle_filled(center,2.0,color);
+            painter.circle_stroke(Pos2::new(center.x+5.0,center.y-5.0),1.5,line);
+        }
+        _=>{painter.circle_filled(center,4.0,color);},
+    }
+}
 fn human_state(state:&str)->&'static str {match state {"on"=>"Allumé","off"=>"Éteint","open"=>"Ouvert","closed"=>"Fermé","opening"=>"En ouverture","closing"=>"En fermeture","locked"=>"Verrouillé","unlocked"=>"Déverrouillé","playing"=>"En lecture","paused"=>"En pause","unavailable"=>"Indisponible","unknown"=>"Inconnu",_=>"Actif"}}
 
 fn stat_card(ui: &mut egui::Ui, label: &str, value: String, note: &str, color: Color32) {
@@ -747,7 +795,7 @@ impl eframe::App for HomeApp {
                                 ui.vertical_centered(|ui|{ui.label(egui::RichText::new("Aucun appareil pilotable trouvé").size(17.0).strong().color(TEXT));ui.add_space(6.0);ui.label(egui::RichText::new("Les lumières, prises, volets et autres entités seront affichés ici.").color(MUTED));});
                             });
                         } else {
-                            egui::Grid::new("maisonflux_device_grid").num_columns(3).spacing([12.0,12.0]).show(ui,|ui|{
+                            egui::Grid::new("maisonflux_device_grid").num_columns(2).spacing([14.0,14.0]).show(ui,|ui|{
                                 for (index,entity) in devices.iter().enumerate() {
                                     let id=entity["entity_id"].as_str().unwrap_or("").to_string();
                                     let domain=device_domain(entity).to_string();
@@ -757,12 +805,14 @@ impl eframe::App for HomeApp {
                                     egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui,|ui|{
                                         ui.set_min_width(210.0); ui.set_min_height(114.0);
                                         ui.horizontal(|ui|{
-                                            ui.label(egui::RichText::new(device_icon(&domain)).size(22.0).color(if active {CYAN}else{MUTED}));
+                                            device_icon(ui,&domain,if active {CYAN}else{MUTED});
                                             ui.vertical(|ui|{ui.label(egui::RichText::new(friendly_name(entity)).strong().color(TEXT));ui.label(egui::RichText::new(device_label(&domain)).size(10.0).color(MUTED));});
                                         });
                                         ui.add_space(8.0);
                                         ui.horizontal(|ui|{
-                                            ui.label(egui::RichText::new(format!("●  {}",human_state(&state))).size(11.0).color(if active {CYAN}else{MUTED}));
+                                            let (indicator,_)=ui.allocate_exact_size(Vec2::splat(10.0),egui::Sense::hover());
+                                            ui.painter().circle_filled(indicator.center(),3.5,if active {CYAN}else{MUTED.gamma_multiply(0.65)});
+                                            ui.label(egui::RichText::new(human_state(&state)).size(11.0).color(if active {CYAN}else{MUTED}));
                                             ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{
                                                 match domain.as_str(){
                                                     "light"|"switch"|"fan"=>{let label=if active {"Éteindre"}else{"Allumer"};if action_button(ui,label){command=Some((domain.clone(),"toggle".to_string()));}},
@@ -777,7 +827,7 @@ impl eframe::App for HomeApp {
                                         });
                                     });
                                     if let Some((service_domain,service))=command {self.control_device(&id,&service_domain,&service);}
-                                    if index%3==2 {ui.end_row();}
+                                    if index%2==1 {ui.end_row();}
                                 }
                             });
                         }
