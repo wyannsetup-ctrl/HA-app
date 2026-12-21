@@ -440,7 +440,7 @@ fn rgb_hsv(rgb:[u8;3])->(f32,f32){
     (hue,if max==0.0{0.0}else{delta/max})
 }
 fn paint_color_wheel(ui:&mut egui::Ui,rgb:&mut [u8;3]){
-    let size=156.0;let (rect,response)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::click_and_drag());
+    let size=208.0;let (rect,response)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::click_and_drag());
     let center=rect.center();let radius=size*0.47;let painter=ui.painter_at(rect);
     let mut mesh=egui::Mesh::default();let center_idx=mesh.vertices.len() as u32;mesh.colored_vertex(center,Color32::WHITE);
     for i in 0..96{let a0=std::f32::consts::TAU*i as f32/96.0;let a1=std::f32::consts::TAU*(i+1) as f32/96.0;
@@ -450,7 +450,8 @@ fn paint_color_wheel(ui:&mut egui::Ui,rgb:&mut [u8;3]){
         let i0=mesh.vertices.len() as u32;mesh.colored_vertex(p0,c0);let i1=mesh.vertices.len() as u32;mesh.colored_vertex(p1,c1);mesh.add_triangle(center_idx,i0,i1);
     }
     painter.add(egui::Shape::mesh(mesh));
-    if (response.dragged()||response.clicked())&&response.interact_pointer_pos().is_some(){let p=response.interact_pointer_pos().unwrap();let delta=p-center;let saturation=(delta.length()/radius).clamp(0.0,1.0);*rgb=hsv_rgb(delta.y.atan2(delta.x).to_degrees(),saturation);}
+    let selecting=(response.dragged()||response.clicked())||(response.hovered()&&ui.input(|input|input.pointer.button_down(egui::PointerButton::Primary)));
+    if selecting {if let Some(p)=response.interact_pointer_pos(){let delta=p-center;let saturation=(delta.length()/radius).clamp(0.0,1.0);*rgb=hsv_rgb(delta.y.atan2(delta.x).to_degrees(),saturation);}}
     let (hue,saturation)=rgb_hsv(*rgb);let angle=hue.to_radians();let marker=center+Vec2::new(angle.cos(),angle.sin())*(radius*saturation);
     painter.circle_filled(marker,7.0,Color32::WHITE);painter.circle_stroke(marker,7.0,Stroke::new(2.0_f32,BG));
 }
