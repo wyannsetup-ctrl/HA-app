@@ -69,6 +69,8 @@ struct HomeApp {
     device_editor_id: String,
     device_number_input: f64,
     device_rgb_input: [u8;3],
+    device_hue_input: f64,
+    device_saturation_input: f64,
     range: EnergyRange,
     servers: Vec<ServerProfile>,
     server_name: String,
@@ -304,7 +306,7 @@ impl Default for HomeApp {
         }else{load_token(&url).unwrap_or_default()};
         let range=if Local::now().hour()<4 {EnergyRange::Yesterday}else{EnergyRange::Today};
         let name=if selected.name.is_empty(){"Mon serveur Home Assistant".into()}else{selected.name};
-        let mut app=Self { url:url.clone(), token, message: "Connecte Home Assistant pour charger les données Énergie.".into(), connected: false, data: EnergyData::default(), tab: Tab::Overview, devices: Vec::new(), device_filter:String::new(), device_message:String::new(), expanded_device:None, device_editor_id:String::new(), device_number_input:50.0, device_rgb_input:[255,255,255], range, servers:settings.servers, server_name:name.clone(), server_name_input:name };
+        let mut app=Self { url:url.clone(), token, message: "Connecte Home Assistant pour charger les données Énergie.".into(), connected: false, data: EnergyData::default(), tab: Tab::Overview, devices: Vec::new(), device_filter:String::new(), device_message:String::new(), expanded_device:None, device_editor_id:String::new(), device_number_input:50.0, device_rgb_input:[255,255,255], device_hue_input:0.0, device_saturation_input:100.0, range, servers:settings.servers, server_name:name.clone(), server_name_input:name };
         if !app.url.trim().is_empty() && !app.token.trim().is_empty() {app.connect();}
         app
     }
@@ -439,7 +441,7 @@ fn rgb_hsv(rgb:[u8;3])->(f32,f32){
     let hue=if delta==0.0{0.0}else if max==r{60.0*((g-b)/delta).rem_euclid(6.0)}else if max==g{60.0*((b-r)/delta+2.0)}else{60.0*((r-g)/delta+4.0)};
     (hue,if max==0.0{0.0}else{delta/max})
 }
-fn paint_color_wheel(ui:&mut egui::Ui,rgb:&mut [u8;3]){
+fn paint_color_wheel(ui:&mut egui::Ui,rgb:&mut [u8;3])->bool{
     let size=208.0;let (rect,response)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::click_and_drag());
     let center=rect.center();let radius=size*0.47;let painter=ui.painter_at(rect);
     let mut mesh=egui::Mesh::default();let center_idx=mesh.vertices.len() as u32;mesh.colored_vertex(center,Color32::WHITE);
@@ -451,9 +453,11 @@ fn paint_color_wheel(ui:&mut egui::Ui,rgb:&mut [u8;3]){
     }
     painter.add(egui::Shape::mesh(mesh));
     let selecting=(response.dragged()||response.clicked())||(response.hovered()&&ui.input(|input|input.pointer.button_down(egui::PointerButton::Primary)));
-    if selecting {if let Some(p)=response.interact_pointer_pos(){let delta=p-center;let saturation=(delta.length()/radius).clamp(0.0,1.0);*rgb=hsv_rgb(delta.y.atan2(delta.x).to_degrees(),saturation);}}
+    let mut changed=false;
+    if selecting {if let Some(p)=response.interact_pointer_pos(){let delta=p-center;let saturation=(delta.length()/radius).clamp(0.0,1.0);*rgb=hsv_rgb(delta.y.atan2(delta.x).to_degrees(),saturation);changed=true;}}
     let (hue,saturation)=rgb_hsv(*rgb);let angle=hue.to_radians();let marker=center+Vec2::new(angle.cos(),angle.sin())*(radius*saturation);
     painter.circle_filled(marker,7.0,Color32::WHITE);painter.circle_stroke(marker,7.0,Stroke::new(2.0_f32,BG));
+    changed
 }
 
 fn stat_card(ui: &mut egui::Ui, label: &str, value: String, note: &str, color: Color32) {
@@ -867,6 +871,7 @@ impl eframe::App for HomeApp {
                                             _=>50.0,
                                         };
                                         if let Some(rgb)=attrs["rgb_color"].as_array(){for i in 0..3{self.device_rgb_input[i]=rgb.get(i).and_then(Value::as_u64).unwrap_or(255).min(255) as u8;}}
+                                        let (hue,saturation)=rgb_hsv(self.device_rgb_input);self.device_hue_input=hue as f64;self.device_saturation_input=(saturation*100.0) as f64;
                                     }
                                     let mut commands=Vec::<(String,Value)>::new();
                                     let mut toggle_options=false;
@@ -949,13 +954,20 @@ impl eframe::App for HomeApp {
                                                     "light"=>{
                                                         if supports_brightness {ui.horizontal_wrapped(|ui|{ui.label("Luminosité");ui.add(egui::DragValue::new(&mut self.device_number_input).range(1.0..=100.0).speed(1.0).suffix(" %"));if ui.button("Appliquer").clicked(){commands.push(("turn_on".into(),json!({"brightness_pct":self.device_number_input.round()})));}});}
                                                         if supports_rgb {ui.horizontal(|ui|{
-                                                            paint_color_wheel(ui,&mut self.device_rgb_input);
+                                                            let wheel_changed=paint_color_wheel(ui,&mut self.device_rgb_input);
+                                                            if wheel_changed {let (hue,saturation)=rgb_hsv(self.device_rgb_input);self.device_hue_input=hue as f64;self.device_saturation_input=(saturation*100.0) as f64;}
                                                             ui.add_space(8.0);
                                                             ui.vertical(|ui|{
                                                                 ui.label(egui::RichText::new("COULEUR").size(9.0).strong().color(MUTED));
-                                                                ui.horizontal(|ui|{ui.label("R");ui.add(egui::DragValue::new(&mut self.device_rgb_input[0]).range(0..=255).speed(1));});
-                                                                ui.horizontal(|ui|{ui.label("V");ui.add(egui::DragValue::new(&mut self.device_rgb_input[1]).range(0..=255).speed(1));});
-                                                                ui.horizontal(|ui|{ui.label("B");ui.add(egui::DragValue::new(&mut self.device_rgb_input[2]).range(0..=255).speed(1));});
+                                                                let mut hs_changed=false;
+                                                                ui.horizontal(|ui|{ui.label("Teinte");hs_changed|=ui.add(egui::DragValue::new(&mut self.device_hue_input).range(0.0..=359.0).speed(1.0).suffix("°")).changed();});
+                                                                ui.horizontal(|ui|{ui.label("Saturation");hs_changed|=ui.add(egui::DragValue::new(&mut self.device_saturation_input).range(0.0..=100.0).speed(1.0).suffix(" %")).changed();});
+                                                                if hs_changed {self.device_rgb_input=hsv_rgb(self.device_hue_input as f32,(self.device_saturation_input/100.0) as f32);}
+                                                                let mut rgb_changed=false;
+                                                                ui.horizontal(|ui|{ui.label("R");rgb_changed|=ui.add(egui::DragValue::new(&mut self.device_rgb_input[0]).range(0..=255).speed(1)).changed();});
+                                                                ui.horizontal(|ui|{ui.label("V");rgb_changed|=ui.add(egui::DragValue::new(&mut self.device_rgb_input[1]).range(0..=255).speed(1)).changed();});
+                                                                ui.horizontal(|ui|{ui.label("B");rgb_changed|=ui.add(egui::DragValue::new(&mut self.device_rgb_input[2]).range(0..=255).speed(1)).changed();});
+                                                                if rgb_changed {let (hue,saturation)=rgb_hsv(self.device_rgb_input);self.device_hue_input=hue as f64;self.device_saturation_input=(saturation*100.0) as f64;}
                                                                 if ui.button("Appliquer couleur").clicked(){commands.push(("turn_on".into(),json!({"rgb_color":self.device_rgb_input})));}
                                                             });
                                                         });}
