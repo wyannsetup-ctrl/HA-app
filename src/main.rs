@@ -66,6 +66,9 @@ struct HomeApp {
     device_filter: String,
     device_message: String,
     expanded_device: Option<String>,
+    device_editor_id: String,
+    device_number_input: f64,
+    device_rgb_input: [u8;3],
     range: EnergyRange,
     servers: Vec<ServerProfile>,
     server_name: String,
@@ -301,7 +304,7 @@ impl Default for HomeApp {
         }else{load_token(&url).unwrap_or_default()};
         let range=if Local::now().hour()<4 {EnergyRange::Yesterday}else{EnergyRange::Today};
         let name=if selected.name.is_empty(){"Mon serveur Home Assistant".into()}else{selected.name};
-        let mut app=Self { url:url.clone(), token, message: "Connecte Home Assistant pour charger les données Énergie.".into(), connected: false, data: EnergyData::default(), tab: Tab::Overview, devices: Vec::new(), device_filter:String::new(), device_message:String::new(), expanded_device:None, range, servers:settings.servers, server_name:name.clone(), server_name_input:name };
+        let mut app=Self { url:url.clone(), token, message: "Connecte Home Assistant pour charger les données Énergie.".into(), connected: false, data: EnergyData::default(), tab: Tab::Overview, devices: Vec::new(), device_filter:String::new(), device_message:String::new(), expanded_device:None, device_editor_id:String::new(), device_number_input:50.0, device_rgb_input:[255,255,255], range, servers:settings.servers, server_name:name.clone(), server_name_input:name };
         if !app.url.trim().is_empty() && !app.token.trim().is_empty() {app.connect();}
         app
     }
@@ -820,8 +823,24 @@ impl eframe::App for HomeApp {
                                     let id=entity["entity_id"].as_str().unwrap_or("").to_string();
                                     let domain=device_domain(entity).to_string();
                                     let state=entity["state"].as_str().unwrap_or("unknown").to_string();
+                                    let light_modes=entity["attributes"]["supported_color_modes"].as_array().or_else(||entity["attributes"]["color_modes"].as_array());
+                                    let supports_brightness=light_modes.is_some_and(|m|m.iter().any(|v|v.as_str().is_some_and(|s|s!="onoff"))) || number(&entity["attributes"]["brightness"]).is_some();
+                                    let supports_rgb=light_modes.is_some_and(|m|m.iter().any(|v|v.as_str().is_some_and(|s|matches!(s,"hs"|"rgb"|"rgbw"|"rgbww"|"xy"))));
                                     let active=matches!(state.as_str(),"on"|"open"|"opening"|"unlocked"|"playing"|"heat"|"cool"|"fan_only");
                                     let expanded=self.expanded_device.as_deref()==Some(id.as_str());
+                                    if expanded && self.device_editor_id!=id {
+                                        self.device_editor_id=id.clone();
+                                        let attrs=&entity["attributes"];
+                                        self.device_number_input=match domain.as_str(){
+                                            "light"=>number(&attrs["brightness"]).map(|v|(v/255.0*100.0).round()).unwrap_or(100.0),
+                                            "cover"=>number(&attrs["current_position"]).unwrap_or(0.0),
+                                            "fan"=>number(&attrs["percentage"]).unwrap_or(50.0),
+                                            "climate"=>number(&attrs["temperature"]).unwrap_or(20.0),
+                                            "media_player"=>number(&attrs["volume_level"]).map(|v|(v*100.0).round()).unwrap_or(30.0),
+                                            _=>50.0,
+                                        };
+                                        if let Some(rgb)=attrs["rgb_color"].as_array(){for i in 0..3{self.device_rgb_input[i]=rgb.get(i).and_then(Value::as_u64).unwrap_or(255).min(255) as u8;}}
+                                    }
                                     let mut commands=Vec::<(String,Value)>::new();
                                     let mut toggle_options=false;
                                     egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,if active{CYAN.gamma_multiply(0.35)}else{BORDER})).show(ui,|ui|{
@@ -848,14 +867,12 @@ impl eframe::App for HomeApp {
                                             }
                                             if matches!(domain.as_str(),"light"|"cover"|"fan"|"climate"|"media_player"|"vacuum") && ui.button(if expanded{"− Options"}else{"+ Options"}).clicked(){toggle_options=true;}
                                         });
-                                        if domain=="light" {
+                                        if domain=="light" && supports_brightness {
                                             ui.add_space(5.0);
                                             ui.horizontal_wrapped(|ui|{
                                                 ui.label(egui::RichText::new("Luminosité").size(10.0).color(MUTED));
                                                 for pct in [25,50,75,100] { if ui.small_button(format!("{pct} %")).clicked(){commands.push(("turn_on".into(),json!({"brightness_pct":pct})));} }
                                             });
-                                            let modes=entity["attributes"]["supported_color_modes"].as_array().or_else(||entity["attributes"]["color_modes"].as_array());
-                                            let supports_rgb=modes.is_some_and(|m|m.iter().any(|v|v.as_str().is_some_and(|s|matches!(s,"hs"|"rgb"|"rgbw"|"rgbww"|"xy"))));
                                             if supports_rgb {
                                                 ui.add_space(3.0);
                                                 ui.horizontal_wrapped(|ui|{
@@ -897,6 +914,21 @@ impl eframe::App for HomeApp {
                                                     }
                                                 });},
                                                 _=>(),
+                                            }
+                                            if matches!(domain.as_str(),"light"|"cover"|"fan"|"climate"|"media_player") {
+                                                ui.add_space(8.0);
+                                                ui.label(egui::RichText::new("RÉGLAGE PRÉCIS").size(9.0).strong().color(MUTED));
+                                                match domain.as_str(){
+                                                    "light"=>{
+                                                        if supports_brightness {ui.horizontal_wrapped(|ui|{ui.label("Luminosité");ui.add(egui::DragValue::new(&mut self.device_number_input).range(1.0..=100.0).speed(1.0).suffix(" %"));if ui.button("Appliquer").clicked(){commands.push(("turn_on".into(),json!({"brightness_pct":self.device_number_input.round()})));}});}
+                                                        if supports_rgb {ui.horizontal_wrapped(|ui|{ui.label("RVB");for value in &mut self.device_rgb_input {ui.add(egui::DragValue::new(value).range(0..=255).speed(1));}if ui.button("Appliquer couleur").clicked(){commands.push(("turn_on".into(),json!({"rgb_color":self.device_rgb_input})));}});}
+                                                    },
+                                                    "cover"=>{ui.horizontal_wrapped(|ui|{ui.label("Position");ui.add(egui::DragValue::new(&mut self.device_number_input).range(0.0..=100.0).speed(1.0).suffix(" %"));if ui.button("Appliquer").clicked(){commands.push(("set_cover_position".into(),json!({"position":self.device_number_input.round()})));}});},
+                                                    "fan"=>{ui.horizontal_wrapped(|ui|{ui.label("Vitesse");ui.add(egui::DragValue::new(&mut self.device_number_input).range(0.0..=100.0).speed(1.0).suffix(" %"));if ui.button("Appliquer").clicked(){commands.push(("set_percentage".into(),json!({"percentage":self.device_number_input.round()})));}});},
+                                                    "climate"=>{ui.horizontal_wrapped(|ui|{ui.label("Consigne");ui.add(egui::DragValue::new(&mut self.device_number_input).range(5.0..=35.0).speed(0.1).fixed_decimals(1).suffix(" °C"));if ui.button("Appliquer").clicked(){commands.push(("set_temperature".into(),json!({"temperature":self.device_number_input})));}});},
+                                                    "media_player"=>{ui.horizontal_wrapped(|ui|{ui.label("Volume");ui.add(egui::DragValue::new(&mut self.device_number_input).range(0.0..=100.0).speed(1.0).suffix(" %"));if ui.button("Appliquer").clicked(){commands.push(("volume_set".into(),json!({"volume_level":self.device_number_input/100.0})));}});},
+                                                    _=>(),
+                                                }
                                             }
                                         }
                                     });
