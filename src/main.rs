@@ -442,7 +442,8 @@ fn rgb_hsv(rgb:[u8;3])->(f32,f32){
     (hue,if max==0.0{0.0}else{delta/max})
 }
 fn paint_color_wheel(ui:&mut egui::Ui,rgb:&mut [u8;3])->bool{
-    let size=208.0;let (rect,response)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::click_and_drag());
+    let size=208.0;let (rect,_)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::hover());
+    let response=ui.interact(rect,ui.id().with("maisonflux_color_wheel"),egui::Sense::click_and_drag());
     let center=rect.center();let radius=size*0.47;let painter=ui.painter_at(rect);
     let mut mesh=egui::Mesh::default();let center_idx=mesh.vertices.len() as u32;mesh.colored_vertex(center,Color32::WHITE);
     for i in 0..96{let a0=std::f32::consts::TAU*i as f32/96.0;let a1=std::f32::consts::TAU*(i+1) as f32/96.0;
