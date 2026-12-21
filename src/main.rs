@@ -378,6 +378,41 @@ fn action_button(ui:&mut egui::Ui,label:&str)->bool {
         .fill(CYAN).corner_radius(CornerRadius::same(9))).clicked()
 }
 
+fn nav_icon(painter:&egui::Painter,rect:Rect,tab:Tab,color:Color32){
+    let c=rect.center();let s=Stroke::new(1.7_f32,color);
+    match tab{
+        Tab::Overview=>{
+            let roof=[Pos2::new(c.x-8.0,c.y),Pos2::new(c.x,c.y-7.0),Pos2::new(c.x+8.0,c.y),Pos2::new(c.x+8.0,c.y+8.0),Pos2::new(c.x-8.0,c.y+8.0),Pos2::new(c.x-8.0,c.y)];
+            painter.add(egui::Shape::line(roof.to_vec(),s));
+            painter.line_segment([Pos2::new(c.x-2.0,c.y+8.0),Pos2::new(c.x-2.0,c.y+2.0)],s);
+            painter.line_segment([Pos2::new(c.x+2.0,c.y+8.0),Pos2::new(c.x+2.0,c.y+2.0)],s);
+            painter.line_segment([Pos2::new(c.x-2.0,c.y+2.0),Pos2::new(c.x+2.0,c.y+2.0)],s);
+        }
+        Tab::Electricity=>{
+            let bolt=[Pos2::new(c.x+2.0,c.y-10.0),Pos2::new(c.x-6.0,c.y+1.0),Pos2::new(c.x-1.0,c.y+1.0),Pos2::new(c.x-3.0,c.y+10.0),Pos2::new(c.x+6.0,c.y-2.0),Pos2::new(c.x+1.0,c.y-2.0),Pos2::new(c.x+2.0,c.y-10.0)];
+            painter.add(egui::Shape::line(bolt.to_vec(),Stroke::new(2.0_f32,color)));
+        }
+        Tab::Now=>{
+            let wave=[Pos2::new(c.x-9.0,c.y+1.0),Pos2::new(c.x-5.0,c.y+1.0),Pos2::new(c.x-2.5,c.y-5.0),Pos2::new(c.x+1.0,c.y+7.0),Pos2::new(c.x+4.0,c.y-2.0),Pos2::new(c.x+6.0,c.y+1.0),Pos2::new(c.x+9.0,c.y+1.0)];
+            painter.add(egui::Shape::line(wave.to_vec(),s));
+        }
+        Tab::Devices=>{
+            for row in 0..2{for col in 0..2{
+                let square=Rect::from_min_size(Pos2::new(c.x-8.0+col as f32*10.0,c.y-8.0+row as f32*10.0),Vec2::new(6.0,6.0));
+                painter.rect_stroke(square,CornerRadius::same(2),s,egui::StrokeKind::Inside);
+            }}
+        }
+        Tab::Settings=>{
+            for (offset,handle) in [(-6.0, -3.0),(0.0,4.0),(6.0,-1.0)]{
+                let y=c.y+offset;
+                painter.line_segment([Pos2::new(c.x-9.0,y),Pos2::new(c.x+9.0,y)],Stroke::new(1.4_f32,color.gamma_multiply(0.75)));
+                painter.circle_filled(Pos2::new(c.x+handle,y),2.3,PANEL);
+                painter.circle_stroke(Pos2::new(c.x+handle,y),2.3,s);
+            }
+        }
+    }
+}
+
 fn cubic_point(a:Pos2,b:Pos2,c:Pos2,d:Pos2,t:f32)->Pos2 {
     let u=1.0-t;
     Pos2::new(u*u*u*a.x+3.0*u*u*t*b.x+3.0*u*t*t*c.x+t*t*t*d.x,
@@ -568,12 +603,17 @@ impl eframe::App for HomeApp {
             ui.add_space(28.0);
             ui.label(egui::RichText::new("MA MAISON").size(10.0).strong().color(MUTED));
             ui.add_space(10.0);
-            for (tab,label,icon) in [(Tab::Overview,"Résumé","01"),(Tab::Electricity,"Électricité","02"),(Tab::Now,"Maintenant","03"),(Tab::Devices,"Appareils","04"),(Tab::Settings,"Paramètres","05")] {
+            for (tab,label) in [(Tab::Overview,"Résumé"),(Tab::Electricity,"Électricité"),(Tab::Now,"Maintenant"),(Tab::Devices,"Appareils"),(Tab::Settings,"Paramètres")] {
                 let selected = self.tab == tab;
-                let text = format!("{icon}    {label}");
-                let button=egui::Button::new(egui::RichText::new(text).size(14.0).strong().color(if selected {CYAN} else {TEXT.gamma_multiply(0.78)}))
-                    .fill(if selected {Color32::from_rgb(27,43,43)} else {Color32::TRANSPARENT}).corner_radius(CornerRadius::same(10));
-                if ui.add_sized([ui.available_width(),40.0],button).clicked() { self.tab=tab; }
+                let (response,painter)=ui.allocate_painter(Vec2::new(ui.available_width(),44.0),egui::Sense::click());
+                let row=response.rect;
+                let label_color=if selected{CYAN}else{TEXT.gamma_multiply(0.78)};
+                if selected||response.hovered(){painter.rect_filled(row,CornerRadius::same(10),if selected{Color32::from_rgb(27,43,43)}else{PANEL.gamma_multiply(0.7)});}
+                if selected{painter.rect_filled(Rect::from_min_size(Pos2::new(row.left()+2.0,row.center().y-9.0),Vec2::new(3.0,18.0)),CornerRadius::same(2),CYAN);}
+                nav_icon(&painter,Rect::from_center_size(Pos2::new(row.left()+31.0,row.center().y),Vec2::splat(22.0)),tab,label_color);
+                painter.text(Pos2::new(row.left()+53.0,row.center().y),egui::Align2::LEFT_CENTER,label,FontId::proportional(14.0),label_color);
+                if response.clicked(){self.tab=tab;}
+                ui.add_space(3.0);
             }
             ui.with_layout(egui::Layout::bottom_up(Align::Min),|ui| {
                 ui.label(egui::RichText::new("DONNÉES HOME ASSISTANT").size(9.0).strong().color(MUTED));
