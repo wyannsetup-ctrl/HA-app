@@ -854,6 +854,19 @@ impl eframe::App for HomeApp {
                                                 ui.label(egui::RichText::new("Luminosité").size(10.0).color(MUTED));
                                                 for pct in [25,50,75,100] { if ui.small_button(format!("{pct} %")).clicked(){commands.push(("turn_on".into(),json!({"brightness_pct":pct})));} }
                                             });
+                                            let modes=entity["attributes"]["supported_color_modes"].as_array().or_else(||entity["attributes"]["color_modes"].as_array());
+                                            let supports_rgb=modes.is_some_and(|m|m.iter().any(|v|v.as_str().is_some_and(|s|matches!(s,"hs"|"rgb"|"rgbw"|"rgbww"|"xy"))));
+                                            if supports_rgb {
+                                                ui.add_space(3.0);
+                                                ui.horizontal_wrapped(|ui|{
+                                                    ui.label(egui::RichText::new("Couleur").size(10.0).color(MUTED));
+                                                    for (label,rgb) in [("Rouge",[245,75,90]),("Orange",[255,151,66]),("Jaune",[255,210,76]),("Vert",[63,207,148]),("Bleu",[74,151,255]),("Violet",[169,112,255]),("Blanc",[235,242,255])] {
+                                                        let swatch=Color32::from_rgb(rgb[0],rgb[1],rgb[2]);
+                                                        let response=ui.add(egui::Button::new(egui::RichText::new("●").size(17.0).color(swatch)).fill(PANEL_ALT).corner_radius(CornerRadius::same(7)));
+                                                        if response.on_hover_text(label).clicked(){commands.push(("turn_on".into(),json!({"rgb_color":rgb})));}
+                                                    }
+                                                });
+                                            }
                                         }
                                         if expanded {
                                             ui.add_space(10.0);
