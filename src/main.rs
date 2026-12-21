@@ -343,14 +343,19 @@ impl HomeApp {
         let response=reqwest::blocking::Client::new()
             .post(format!("{}/api/services/{domain}/{service}",self.url.trim_end_matches('/')))
             .bearer_auth(&self.token).json(&Value::Object(payload)).send();
-        match response.and_then(reqwest::blocking::Response::error_for_status) {
-            Ok(_) => {
-                self.device_message=format!("Commande envoyée à {}.",entity_id);
+        match response {
+            Ok(response) if response.status().is_success() => {
+                self.device_message=format!("{} · commande {service} envoyée",entity_id);
                 if let Ok(states)=reqwest::blocking::Client::new().get(format!("{}/api/states",self.url.trim_end_matches('/')))
                     .bearer_auth(&self.token).send().and_then(reqwest::blocking::Response::error_for_status)
                     .and_then(|response|response.json::<Vec<Value>>()) {self.devices=states.into_iter().filter(|entity|is_device(entity)).collect();}
             }
-            Err(error)=>self.device_message=format!("Commande non exécutée : {error}"),
+            Ok(response)=>{
+                let status=response.status();
+                let detail=response.text().unwrap_or_default();
+                self.device_message=format!("Erreur {status} · {service} : {}",detail.chars().take(180).collect::<String>());
+            }
+            Err(error)=>self.device_message=format!("Erreur de connexion · {service} : {error}"),
         }
     }
 }
@@ -787,7 +792,7 @@ impl eframe::App for HomeApp {
                             ui.label(egui::RichText::new(format!("{} appareils pilotables",self.devices.len())).size(13.0).color(MUTED));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.add(egui::TextEdit::singleline(&mut self.device_filter).desired_width(230.0).hint_text("Chercher une prise, une lampe…"));});
                         });
-                        if !self.device_message.is_empty(){ui.label(egui::RichText::new(&self.device_message).size(11.0).color(CYAN));}
+                        if !self.device_message.is_empty(){let color=if self.device_message.starts_with("Erreur"){Color32::from_rgb(255,118,118)}else{CYAN};ui.label(egui::RichText::new(&self.device_message).size(11.0).color(color));}
                         ui.add_space(12.0);
                         let devices=self.devices.iter().filter(|entity| {
                             let domain=device_domain(entity); let search=self.device_filter.to_lowercase();
