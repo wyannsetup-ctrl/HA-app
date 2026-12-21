@@ -820,9 +820,17 @@ impl eframe::App for HomeApp {
     }
 }
 
+fn energy_marker(ui:&mut egui::Ui,label:&str,color:Color32){
+    let (rect,_)=ui.allocate_exact_size(Vec2::splat(24.0),egui::Sense::hover());
+    let painter=ui.painter_at(rect);
+    painter.rect_filled(rect,CornerRadius::same(7),color.gamma_multiply(0.12));
+    let icon=if label.to_lowercase().contains("solaire"){1}else if label.to_lowercase().contains("batterie"){3}else{0};
+    flow_icon(&painter,rect.center(),icon,color);
+}
+
 fn energy_row(ui:&mut egui::Ui,label:&str,value:f64,color:Color32,total:f64) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("●").color(color));
+        energy_marker(ui,label,color);
         ui.label(egui::RichText::new(label).color(TEXT));
         ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.label(egui::RichText::new(fmt_kwh(value)).strong().color(TEXT));});
     });
@@ -835,7 +843,7 @@ fn energy_row(ui:&mut egui::Ui,label:&str,value:f64,color:Color32,total:f64) {
 
 fn source_row(ui:&mut egui::Ui,name:&str,kind:&str,value:f64,color:Color32,cost:String) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("●").color(color));
+        energy_marker(ui,kind,color);
         ui.vertical(|ui| {ui.label(egui::RichText::new(name).strong().color(TEXT));ui.label(egui::RichText::new(kind).size(10.0).color(MUTED));});
         ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.label(egui::RichText::new(cost).color(MUTED));ui.add_space(18.0);ui.label(egui::RichText::new(fmt_kwh(value)).strong().color(TEXT));});
     });
