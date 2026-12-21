@@ -842,7 +842,7 @@ impl eframe::App for HomeApp {
                 let battery_out=energy_sum(&self.data,"battery","stat_energy_from");
                 match self.tab {
                     Tab::Overview => {
-                        if house>=self.energy_alert_kwh {egui::Frame::new().fill(Color32::from_rgb(63,39,36)).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(14,10)).show(ui,|ui|{ui.label(egui::RichText::new(format!("⚠ Seuil énergie dépassé · {:.1} kWh / {:.0} kWh",house,self.energy_alert_kwh)).strong().color(Color32::from_rgb(255,176,132)));});ui.add_space(10.0);}
+                        if self.range==EnergyRange::Today&&house>=self.energy_alert_kwh {egui::Frame::new().fill(Color32::from_rgb(63,39,36)).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(14,10)).show(ui,|ui|{ui.label(egui::RichText::new(format!("⚠ Seuil énergie dépassé · {:.1} kWh / {:.0} kWh",house,self.energy_alert_kwh)).strong().color(Color32::from_rgb(255,176,132)));});ui.add_space(10.0);}
                         ui.columns(4,|cols| {
                             stat_card(&mut cols[0],"Consommation maison",fmt_kwh(house),"énergie consommée",CYAN);
                             stat_card(&mut cols[1],"Production solaire",fmt_kwh(solar),"énergie produite",ORANGE);
