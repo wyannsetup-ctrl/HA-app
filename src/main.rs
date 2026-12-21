@@ -27,10 +27,22 @@ struct Settings {
     #[serde(default)] url: String,
     #[serde(default)] servers: Vec<ServerProfile>,
     #[serde(default)] active_server: String,
+    #[serde(default)] favorites: Vec<String>,
+    #[serde(default)] scenes: Vec<SavedScene>,
+    #[serde(default)] timers: Vec<DeviceTimer>,
+    #[serde(default)] action_history: Vec<String>,
+    #[serde(default)] energy_alert_kwh: f64,
+    #[serde(default)] compact_cards: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 struct ServerProfile { name: String, url: String }
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct SavedScene { name:String, scene_id:String, entity_ids:Vec<String> }
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct DeviceTimer { entity_id:String, name:String, due_at:i64 }
 
 #[derive(Default, Clone)]
 struct EnergyData {
@@ -71,6 +83,18 @@ struct HomeApp {
     device_rgb_input: [u8;3],
     device_hue_input: f64,
     device_saturation_input: f64,
+    favorites: Vec<String>,
+    area_filter: String,
+    favorites_only: bool,
+    selected_devices: Vec<String>,
+    scenes: Vec<SavedScene>,
+    scene_name_input: String,
+    timers: Vec<DeviceTimer>,
+    timer_minutes: f64,
+    action_history: Vec<String>,
+    energy_alert_kwh: f64,
+    compact_cards: bool,
+    device_areas: HashMap<String,String>,
     range: EnergyRange,
     servers: Vec<ServerProfile>,
     server_name: String,
@@ -90,13 +114,13 @@ fn token_account(url: &str) -> String { format!("home-assistant:{}", url.trim().
 
 fn load_token(url: &str) -> Option<String> { keyring::Entry::new(KEYRING_SERVICE,&token_account(url)).and_then(|entry|entry.get_password()).ok() }
 
-fn save_settings(url: &str, token: &str, servers: &[ServerProfile]) -> Result<(), String> {
+fn save_settings(app:&HomeApp) -> Result<(), String> {
     let path = settings_path().ok_or("Dossier de configuration Windows introuvable.")?;
     fs::create_dir_all(path.parent().ok_or("Chemin de configuration invalide.")?).map_err(|e| e.to_string())?;
-    let settings=Settings {url:url.into(),servers:servers.to_vec(),active_server:url.into()};
+    let settings=Settings {url:app.url.clone(),servers:app.servers.clone(),active_server:app.url.clone(),favorites:app.favorites.clone(),scenes:app.scenes.clone(),timers:app.timers.clone(),action_history:app.action_history.clone(),energy_alert_kwh:app.energy_alert_kwh,compact_cards:app.compact_cards};
     fs::write(path, serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &token_account(url)).map_err(|e| e.to_string())?;
-    if token.trim().is_empty() { let _ = entry.delete_credential(); } else { entry.set_password(token.trim()).map_err(|e| e.to_string())?; }
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &token_account(&app.url)).map_err(|e| e.to_string())?;
+    if app.token.trim().is_empty() { let _ = entry.delete_credential(); } else { entry.set_password(app.token.trim()).map_err(|e| e.to_string())?; }
     Ok(())
 }
 
@@ -186,6 +210,9 @@ fn load_energy_data(url: &str, token: &str, range: EnergyRange) -> Result<Energy
             "units":{"power":"kW"}, "types":["mean"]
         }))?
     };
+    let area_registry=ws_call(&mut socket,&mut id,json!({"type":"config/area_registry/list"})).unwrap_or_else(|_|json!([]));
+    let device_registry=ws_call(&mut socket,&mut id,json!({"type":"config/device_registry/list"})).unwrap_or_else(|_|json!([]));
+    let entity_registry=ws_call(&mut socket,&mut id,json!({"type":"config/entity_registry/list"})).unwrap_or_else(|_|json!([]));
     let _ = socket.close(None);
 
     let client = reqwest::blocking::Client::new();
@@ -199,11 +226,15 @@ fn load_energy_data(url: &str, token: &str, range: EnergyRange) -> Result<Energy
             }
         }
     }
-    let devices=client.get(format!("{}/api/states",url.trim_end_matches('/'))).bearer_auth(token)
+    let mut devices:Vec<Value>=client.get(format!("{}/api/states",url.trim_end_matches('/'))).bearer_auth(token)
         .send().and_then(reqwest::blocking::Response::error_for_status)
         .and_then(|response|response.json::<Vec<Value>>()).unwrap_or_default()
         .into_iter().filter(|entity|matches!(entity["entity_id"].as_str().unwrap_or("").split('.').next().unwrap_or(""),
             "light"|"switch"|"cover"|"fan"|"climate"|"lock"|"media_player"|"vacuum")).collect();
+    let area_names=area_registry.as_array().into_iter().flatten().filter_map(|area|Some((area["area_id"].as_str()?.to_string(),area["name"].as_str()?.to_string()))).collect::<HashMap<_,_>>();
+    let device_area=device_registry.as_array().into_iter().flatten().filter_map(|device|Some((device["id"].as_str()?.to_string(),device["area_id"].as_str()?.to_string()))).collect::<HashMap<_,_>>();
+    let entity_area=entity_registry.as_array().into_iter().flatten().filter_map(|entity|{let id=entity["entity_id"].as_str()?.to_string();let area=entity["area_id"].as_str().map(str::to_string).or_else(||entity["device_id"].as_str().and_then(|d|device_area.get(d).cloned()))?;Some((id,area))}).collect::<HashMap<_,_>>();
+    for entity in &mut devices {let entity_id=entity["entity_id"].as_str().unwrap_or("");let direct=entity["attributes"]["area"].as_str().or_else(||entity["attributes"]["room"].as_str());let area=direct.map(str::to_string).or_else(||entity_area.get(entity_id).and_then(|id|area_names.get(id).cloned())).unwrap_or_else(||"Sans pièce".into());if let Some(object)=entity.as_object_mut(){object.insert("_maisonflux_area".into(),json!(area));}}
     Ok(EnergyData { preferences: prefs, info, statistics: stats, power_statistics: power_stats, live, devices, refreshed: now.format("%H:%M").to_string(), period_start:start.timestamp(), period_end:end.timestamp() })
 }
 
@@ -306,7 +337,7 @@ impl Default for HomeApp {
         }else{load_token(&url).unwrap_or_default()};
         let range=if Local::now().hour()<4 {EnergyRange::Yesterday}else{EnergyRange::Today};
         let name=if selected.name.is_empty(){"Mon serveur Home Assistant".into()}else{selected.name};
-        let mut app=Self { url:url.clone(), token, message: "Connecte Home Assistant pour charger les données Énergie.".into(), connected: false, data: EnergyData::default(), tab: Tab::Overview, devices: Vec::new(), device_filter:String::new(), device_message:String::new(), expanded_device:None, device_editor_id:String::new(), device_number_input:50.0, device_rgb_input:[255,255,255], device_hue_input:0.0, device_saturation_input:100.0, range, servers:settings.servers, server_name:name.clone(), server_name_input:name };
+        let mut app=Self { url:url.clone(), token, message: "Connecte Home Assistant pour charger les données Énergie.".into(), connected: false, data: EnergyData::default(), tab: Tab::Overview, devices: Vec::new(), device_filter:String::new(), device_message:String::new(), expanded_device:None, device_editor_id:String::new(), device_number_input:50.0, device_rgb_input:[255,255,255], device_hue_input:0.0, device_saturation_input:100.0, favorites:settings.favorites, area_filter:"Toutes les pièces".into(), favorites_only:false, selected_devices:Vec::new(), scenes:settings.scenes, scene_name_input:String::new(), timers:settings.timers, timer_minutes:30.0, action_history:settings.action_history, energy_alert_kwh:if settings.energy_alert_kwh>0.0{settings.energy_alert_kwh}else{10.0}, compact_cards:settings.compact_cards, device_areas:HashMap::new(), range, servers:settings.servers, server_name:name.clone(), server_name_input:name };
         if !app.url.trim().is_empty() && !app.token.trim().is_empty() {app.connect();}
         app
     }
@@ -319,7 +350,7 @@ impl HomeApp {
         if let Some(server)=self.servers.iter_mut().find(|server|server.url.trim_end_matches('/').eq_ignore_ascii_case(self.url.trim().trim_end_matches('/'))){server.name=name.into();server.url=self.url.trim().into();}
         else{self.servers.push(ServerProfile{name:name.into(),url:self.url.trim().into()});}
         self.server_name=name.into();
-        save_settings(&self.url,&self.token,&self.servers)
+        save_settings(self)
     }
 
     fn select_server(&mut self,index:usize){
@@ -334,7 +365,9 @@ impl HomeApp {
         self.message = "Chargement des statistiques d’énergie…".into();
         match load_energy_data(&self.url, &self.token, self.range) {
             Ok(data) => {
-                self.devices=data.devices.iter().filter(|entity|is_device(entity)).cloned().collect(); self.data = data; self.connected = true;
+                self.devices=data.devices.iter().filter(|entity|is_device(entity)).cloned().collect();
+                self.device_areas=self.devices.iter().filter_map(|entity|Some((entity["entity_id"].as_str()?.to_string(),entity["_maisonflux_area"].as_str().unwrap_or("Sans pièce").to_string()))).collect();
+                self.data = data; self.connected = true;
                 if let Err(error)=self.save_current_server(){self.message=format!("Connexion réussie; sauvegarde impossible : {error}");return;}
                 self.message = format!("Données actualisées à {}", self.data.refreshed);
             }
@@ -343,17 +376,24 @@ impl HomeApp {
     }
 
     fn control_device(&mut self, entity_id: &str, domain: &str, service: &str, extra:Value) {
+        self.control_devices(&[entity_id.to_string()],domain,service,extra);
+    }
+
+    fn control_devices(&mut self, entity_ids:&[String], domain:&str, service:&str, extra:Value) {
+        if entity_ids.is_empty(){return;}
         let mut payload=extra.as_object().cloned().unwrap_or_default();
-        payload.insert("entity_id".into(),json!(entity_id));
+        payload.insert("entity_id".into(),json!(entity_ids));
         let response=reqwest::blocking::Client::new()
             .post(format!("{}/api/services/{domain}/{service}",self.url.trim_end_matches('/')))
             .bearer_auth(&self.token).json(&Value::Object(payload)).send();
         match response {
             Ok(response) if response.status().is_success() => {
-                self.device_message=format!("{} · commande {service} envoyée",entity_id);
+                self.device_message=format!("{} appareil(s) · commande {service} envoyée",entity_ids.len());
+                self.action_history.insert(0,format!("{} · {} · {} appareil(s)",Local::now().format("%d/%m %H:%M"),service,entity_ids.len()));self.action_history.truncate(50);
                 if let Ok(states)=reqwest::blocking::Client::new().get(format!("{}/api/states",self.url.trim_end_matches('/')))
                     .bearer_auth(&self.token).send().and_then(reqwest::blocking::Response::error_for_status)
                     .and_then(|response|response.json::<Vec<Value>>()) {self.devices=states.into_iter().filter(|entity|is_device(entity)).collect();}
+                let _=save_settings(self);
             }
             Ok(response)=>{
                 let status=response.status();
@@ -362,6 +402,32 @@ impl HomeApp {
             }
             Err(error)=>self.device_message=format!("Erreur de connexion · {service} : {error}"),
         }
+    }
+
+    fn schedule_off(&mut self,entity_id:&str,name:&str,minutes:f64){
+        self.timers.retain(|timer|timer.entity_id!=entity_id);
+        self.timers.push(DeviceTimer{entity_id:entity_id.into(),name:name.into(),due_at:Local::now().timestamp()+(minutes.max(1.0)*60.0) as i64});
+        self.device_message=format!("Extinction de {name} programmée dans {:.0} min",minutes.max(1.0));let _=save_settings(self);
+    }
+
+    fn create_scene(&mut self,name:&str,entity_ids:&[String]){
+        if name.trim().is_empty()||entity_ids.is_empty(){self.device_message="Choisis un nom et au moins un appareil.".into();return;}
+        let slug=name.chars().map(|ch|if ch.is_ascii_alphanumeric(){ch.to_ascii_lowercase()}else{'_'}).collect::<String>().split('_').filter(|part|!part.is_empty()).collect::<Vec<_>>().join("_");
+        let scene_id=if slug.is_empty(){format!("maisonflux_{}",self.scenes.len()+1)}else{format!("maisonflux_{slug}")};
+        let response=reqwest::blocking::Client::new().post(format!("{}/api/services/scene/create",self.url.trim_end_matches('/'))).bearer_auth(&self.token).json(&json!({"scene_id":scene_id,"snapshot_entities":entity_ids})).send();
+        match response.and_then(reqwest::blocking::Response::error_for_status){
+            Ok(_)=>{self.scenes.push(SavedScene{name:name.trim().into(),scene_id:scene_id.clone(),entity_ids:entity_ids.to_vec()});self.device_message=format!("Scène « {} » créée",name.trim());let _=save_settings(self);},
+            Err(error)=>self.device_message=format!("Création de scène impossible : {error}"),
+        }
+    }
+
+    fn bulk_control(&mut self,service:&str){
+        let selected=self.selected_devices.clone();
+        for domain in ["light","switch","cover"]{
+            let ids=self.devices.iter().filter(|entity|selected.iter().any(|id|id==entity["entity_id"].as_str().unwrap_or(""))&&device_domain(entity)==domain).filter_map(|entity|entity["entity_id"].as_str().map(str::to_string)).collect::<Vec<_>>();
+            if !ids.is_empty(){let command=if domain=="cover"{match service{"turn_on"|"cover_open"=>"open_cover","cover_close"=>"close_cover",_=>"close_cover"}}else{service};if service!="cover_open"&&service!="cover_close"||domain=="cover"{self.control_devices(&ids,domain,command,json!({}));}}
+        }
+        self.selected_devices.clear();
     }
 }
 
@@ -693,6 +759,11 @@ fn draw_chart(ui: &mut egui::Ui, data: &EnergyData, height: f32, power: bool) {
 
 impl eframe::App for HomeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.timers.is_empty(){
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            let now=Local::now().timestamp();let expired=self.timers.iter().filter(|timer|timer.due_at<=now).cloned().collect::<Vec<_>>();
+            if !expired.is_empty(){self.timers.retain(|timer|timer.due_at>now);for timer in expired{let domain=timer.entity_id.split('.').next().unwrap_or("light").to_string();self.control_device(&timer.entity_id,&domain,"turn_off",json!({}));}let _=save_settings(self);}
+        }
         ctx.set_visuals(egui::Visuals::dark());
         ctx.style_mut(|style| {
             style.spacing.item_spacing=Vec2::new(14.0,12.0);
@@ -731,6 +802,8 @@ impl eframe::App for HomeApp {
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(26))).show(ctx,|ui| {
             ui.horizontal(|ui| {
+                let title_tab=self.tab;let (icon_response,icon_painter)=ui.allocate_painter(Vec2::splat(34.0),egui::Sense::hover());icon_painter.circle_filled(icon_response.rect.center(),17.0,PANEL_ALT);nav_icon(&icon_painter,Rect::from_center_size(icon_response.rect.center(),Vec2::splat(20.0)),title_tab,CYAN);
+                ui.add_space(5.0);
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new(match self.tab {Tab::Overview=>"Vue d’ensemble",Tab::Electricity=>"Électricité",Tab::Now=>"Maintenant",Tab::Devices=>"Tes appareils",Tab::Settings=>"Paramètres"}).size(27.0).strong().color(TEXT));
                     ui.label(egui::RichText::new(range_caption(self.range)).size(12.0).color(MUTED));
@@ -769,6 +842,7 @@ impl eframe::App for HomeApp {
                 let battery_out=energy_sum(&self.data,"battery","stat_energy_from");
                 match self.tab {
                     Tab::Overview => {
+                        if house>=self.energy_alert_kwh {egui::Frame::new().fill(Color32::from_rgb(63,39,36)).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(14,10)).show(ui,|ui|{ui.label(egui::RichText::new(format!("⚠ Seuil énergie dépassé · {:.1} kWh / {:.0} kWh",house,self.energy_alert_kwh)).strong().color(Color32::from_rgb(255,176,132)));});ui.add_space(10.0);}
                         ui.columns(4,|cols| {
                             stat_card(&mut cols[0],"Consommation maison",fmt_kwh(house),"énergie consommée",CYAN);
                             stat_card(&mut cols[1],"Production solaire",fmt_kwh(solar),"énergie produite",ORANGE);
@@ -839,16 +913,33 @@ impl eframe::App for HomeApp {
                         });
                     }
                     Tab::Devices => {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("{} appareils pilotables",self.devices.len())).size(13.0).color(MUTED));
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui| {ui.add(egui::TextEdit::singleline(&mut self.device_filter).desired_width(230.0).hint_text("Chercher une prise, une lampe…"));});
+                        let mut areas=self.device_areas.values().cloned().collect::<Vec<_>>();areas.sort();areas.dedup();
+                        let mut group_action=None;
+                        ui.horizontal_wrapped(|ui|{
+                            ui.label(egui::RichText::new(format!("{} appareils",self.devices.len())).size(13.0).color(MUTED));
+                            if ui.selectable_label(self.favorites_only,egui::RichText::new("★ Favoris").color(if self.favorites_only{ORANGE}else{TEXT})).clicked(){self.favorites_only=!self.favorites_only;}
+                            egui::ComboBox::from_id_salt("device_area_filter").selected_text(format!("⌂ {}",self.area_filter)).show_ui(ui,|ui|{ui.selectable_value(&mut self.area_filter,"Toutes les pièces".into(),"Toutes les pièces");for area in &areas{ui.selectable_value(&mut self.area_filter,area.clone(),area);}});
+                            ui.add(egui::TextEdit::singleline(&mut self.device_filter).desired_width(220.0).hint_text("⌕ Chercher un appareil…"));
                         });
                         if !self.device_message.is_empty(){let color=if self.device_message.starts_with("Erreur"){Color32::from_rgb(255,118,118)}else{CYAN};ui.label(egui::RichText::new(&self.device_message).size(11.0).color(color));}
+                        ui.horizontal_wrapped(|ui|{
+                            ui.label(egui::RichText::new(format!("☑ {} sélectionné(s)",self.selected_devices.len())).size(11.0).color(MUTED));
+                            if ui.button("⏻ Allumer").clicked(){group_action=Some("turn_on");}
+                            if ui.button("○ Éteindre").clicked(){group_action=Some("turn_off");}
+                            if ui.button("↑ Ouvrir les volets").clicked(){group_action=Some("cover_open");}
+                            if ui.button("↓ Fermer les volets").clicked(){group_action=Some("cover_close");}
+                            if ui.button("Effacer la sélection").clicked(){self.selected_devices.clear();}
+                        });
+                        if let Some(action)=group_action{self.bulk_control(action);}
                         ui.add_space(12.0);
-                        let devices=self.devices.iter().filter(|entity| {
+                        let mut devices=self.devices.iter().filter(|entity| {
                             let domain=device_domain(entity); let search=self.device_filter.to_lowercase();
-                            !domain.is_empty() && (search.is_empty() || friendly_name(entity).to_lowercase().contains(&search) || entity["entity_id"].as_str().unwrap_or("").to_lowercase().contains(&search))
+                            let id=entity["entity_id"].as_str().unwrap_or("");
+                            !domain.is_empty() && (!self.favorites_only||self.favorites.iter().any(|favorite|favorite==id))
+                                && (self.area_filter=="Toutes les pièces"||self.device_areas.get(id).is_some_and(|area|area==&self.area_filter))
+                                && (search.is_empty() || friendly_name(entity).to_lowercase().contains(&search) || id.to_lowercase().contains(&search))
                         }).cloned().collect::<Vec<_>>();
+                        devices.sort_by_key(|entity|!self.favorites.iter().any(|favorite|favorite==entity["entity_id"].as_str().unwrap_or("")));
                         if devices.is_empty() {
                             egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(18)).inner_margin(egui::Margin::same(30)).show(ui,|ui|{
                                 ui.vertical_centered(|ui|{ui.label(egui::RichText::new("Aucun appareil pilotable trouvé").size(17.0).strong().color(TEXT));ui.add_space(6.0);ui.label(egui::RichText::new("Les lumières, prises, volets et autres entités seront affichés ici.").color(MUTED));});
@@ -865,6 +956,8 @@ impl eframe::App for HomeApp {
                                     let supports_rgb=light_modes.is_some_and(|m|m.iter().any(|v|v.as_str().is_some_and(|s|matches!(s,"hs"|"rgb"|"rgbw"|"rgbww"|"xy"))));
                                     let active=matches!(state.as_str(),"on"|"open"|"opening"|"unlocked"|"playing"|"heat"|"cool"|"fan_only");
                                     let expanded=self.expanded_device.as_deref()==Some(id.as_str());
+                                    let mut selected=self.selected_devices.iter().any(|selected|selected==&id);
+                                    let mut selection_changed=false;let mut toggle_favorite=false;
                                     if expanded && self.device_editor_id!=id {
                                         self.device_editor_id=id.clone();
                                         let attrs=&entity["attributes"];
@@ -882,10 +975,12 @@ impl eframe::App for HomeApp {
                                     let mut commands=Vec::<(String,Value)>::new();
                                     let mut toggle_options=false;
                                     egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,if active{CYAN.gamma_multiply(0.35)}else{BORDER})).show(ui,|ui|{
-                                        ui.set_min_width(ui.available_width().max(210.0)); ui.set_min_height(if expanded {250.0}else{146.0});
+                                        ui.set_min_width(ui.available_width().max(210.0)); ui.set_min_height(if expanded {250.0}else if self.compact_cards{112.0}else{146.0});
                                         ui.horizontal(|ui|{
+                                            if ui.checkbox(&mut selected,"").changed(){selection_changed=true;}
                                             device_icon(ui,&domain,if active {CYAN}else{MUTED});
                                             ui.vertical(|ui|{ui.label(egui::RichText::new(friendly_name(entity)).strong().color(TEXT));ui.label(egui::RichText::new(device_label(&domain)).size(10.0).color(MUTED));});
+                                            ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{if ui.small_button(if self.favorites.iter().any(|favorite|favorite==&id){"★"}else{"☆"}).on_hover_text("Ajouter aux favoris").clicked(){toggle_favorite=true;}});
                                         });
                                         ui.add_space(10.0);
                                         egui::Frame::new().fill(if active{CYAN.gamma_multiply(0.14)}else{PANEL_ALT}).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10,7)).show(ui,|ui|{
@@ -903,7 +998,7 @@ impl eframe::App for HomeApp {
                                                 "vacuum"=>{let label=if state=="cleaning" {"Pause"}else{"Démarrer"};if action_button(ui,label){commands.push((if state=="cleaning"{"pause"}else{"start"}.into(),json!({})));}},
                                                 _=>(),
                                             }
-                                            if matches!(domain.as_str(),"light"|"cover"|"fan"|"climate"|"media_player"|"vacuum") && ui.button(if expanded{"− Options"}else{"+ Options"}).clicked(){toggle_options=true;}
+                                            if matches!(domain.as_str(),"light"|"switch"|"cover"|"fan"|"climate"|"media_player"|"vacuum") && ui.button(if expanded{"− Options"}else{"+ Options"}).clicked(){toggle_options=true;}
                                         });
                                         if domain=="light" && supports_brightness {
                                             ui.add_space(5.0);
@@ -928,7 +1023,9 @@ impl eframe::App for HomeApp {
                                             let (rule,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),1.0),egui::Sense::hover());ui.painter().rect_filled(rule,0.0,BORDER);
                                             ui.add_space(8.0);
                                             match domain.as_str(){
+                                                "switch"=>{ui.horizontal_wrapped(|ui|{ui.label(egui::RichText::new("⏱ Éteindre dans").size(10.0).color(MUTED));ui.add(egui::DragValue::new(&mut self.timer_minutes).range(1.0..=1440.0).speed(1.0).suffix(" min"));if ui.button("Programmer").clicked(){self.schedule_off(&id,friendly_name(entity),self.timer_minutes);}});},
                                                 "light"=>{
+                                                    ui.horizontal_wrapped(|ui|{ui.label(egui::RichText::new("⏱ Éteindre dans").size(10.0).color(MUTED));ui.add(egui::DragValue::new(&mut self.timer_minutes).range(1.0..=1440.0).speed(1.0).suffix(" min"));if ui.button("Programmer").clicked(){self.schedule_off(&id,friendly_name(entity),self.timer_minutes);}});
                                                     let modes=entity["attributes"]["supported_color_modes"].as_array().or_else(||entity["attributes"]["color_modes"].as_array());
                                                     if modes.is_some_and(|m|m.iter().any(|v|v.as_str().is_some_and(|s|s.contains("color_temp")))){
                                                         ui.label(egui::RichText::new("Teinte blanche").size(10.0).color(MUTED));
@@ -989,6 +1086,8 @@ impl eframe::App for HomeApp {
                                         }
                                     });
                                     if toggle_options {self.expanded_device=if expanded{None}else{Some(id.clone())};}
+                                    if selection_changed {if selected{if !self.selected_devices.contains(&id){self.selected_devices.push(id.clone());}}else{self.selected_devices.retain(|selected|selected!=&id);}}
+                                    if toggle_favorite {if self.favorites.iter().any(|favorite|favorite==&id){self.favorites.retain(|favorite|favorite!=&id);}else{self.favorites.push(id.clone());}let _=save_settings(self);}
                                     for (service,extra) in commands {self.control_device(&id,&domain,&service,extra);}
                                     ui.add_space(12.0);
                                 }
@@ -1023,8 +1122,33 @@ impl eframe::App for HomeApp {
                             if let Some(index)=remove_index {
                                 if let Some(server)=self.servers.get(index){if let Ok(entry)=keyring::Entry::new(KEYRING_SERVICE,&token_account(&server.url)){let _=entry.delete_credential();}}
                                 self.servers.remove(index);
-                                self.message=match save_settings(&self.url,&self.token,&self.servers){Ok(())=>"Serveur supprimé de la liste.".into(),Err(e)=>format!("Erreur d’enregistrement : {e}")};
+                                self.message=match save_settings(self){Ok(())=>"Serveur supprimé de la liste.".into(),Err(e)=>format!("Erreur d’enregistrement : {e}")};
                             }
+                        });
+                        ui.add_space(14.0);
+                        ui.columns(2,|columns|{
+                            egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,BORDER)).show(&mut columns[0],|ui|{
+                                ui.label(egui::RichText::new("◇ Scènes rapides").size(17.0).strong().color(TEXT));
+                                ui.label(egui::RichText::new("Sélectionne des appareils dans Appareils pour mémoriser leur état actuel.").size(10.0).color(MUTED));
+                                ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.scene_name_input).desired_width(170.0).hint_text("Nom de la scène"));if ui.button(format!("Créer ({})",self.selected_devices.len())).clicked(){let selected=self.selected_devices.clone();let name=self.scene_name_input.clone();self.create_scene(&name,&selected);}});
+                                let saved_scenes=self.scenes.clone();let mut remove_scene=None;
+                                for (index,scene) in saved_scenes.iter().enumerate(){ui.horizontal_wrapped(|ui|{ui.label(egui::RichText::new(format!("◈ {} · {} appareils",scene.name,scene.entity_ids.len())).color(TEXT));if ui.small_button("Lancer").clicked(){self.control_device(&format!("scene.{}",scene.scene_id),"scene","turn_on",json!({}));}if ui.small_button("×").clicked(){remove_scene=Some(index);}});}
+                                if let Some(index)=remove_scene{self.scenes.remove(index);let _=save_settings(self);}
+                                ui.add_space(8.0);ui.label(egui::RichText::new("⏱ Minuteurs actifs").strong().color(TEXT));
+                                let timers=self.timers.clone();let mut remove_timer=None;
+                                for (index,timer) in timers.iter().enumerate(){let remaining=(timer.due_at-Local::now().timestamp()).max(0);ui.horizontal(|ui|{ui.label(egui::RichText::new(format!("{} · dans {} min",timer.name,(remaining+59)/60)).size(11.0).color(MUTED));if ui.small_button("Annuler").clicked(){remove_timer=Some(index);}});}
+                                if let Some(index)=remove_timer{self.timers.remove(index);let _=save_settings(self);}
+                            });
+                            egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,BORDER)).show(&mut columns[1],|ui|{
+                                ui.label(egui::RichText::new("⚙ Affichage & alertes").size(17.0).strong().color(TEXT));
+                                ui.checkbox(&mut self.compact_cards,"Cartes d’appareils compactes");
+                                ui.horizontal(|ui|{ui.label("Alerte énergie aujourd’hui");ui.add(egui::DragValue::new(&mut self.energy_alert_kwh).range(1.0..=200.0).speed(1.0).fixed_decimals(0).suffix(" kWh"));});
+                                ui.label(egui::RichText::new("Une alerte apparaît dans Résumé quand la consommation dépasse ce seuil.").size(10.0).color(MUTED));
+                                ui.add_space(12.0);ui.label(egui::RichText::new("◷ Actions récentes").strong().color(TEXT));
+                                if self.action_history.is_empty(){ui.label(egui::RichText::new("Aucune action enregistrée pour l’instant.").size(11.0).color(MUTED));}
+                                for entry in self.action_history.iter().take(12){ui.label(egui::RichText::new(format!("• {entry}")).size(10.0).color(MUTED));}
+                                if ui.button("Enregistrer ces réglages").clicked(){self.message=match save_settings(self){Ok(())=>"Réglages enregistrés.".into(),Err(error)=>format!("Enregistrement impossible : {error}")};}
+                            });
                         });
                     }
                 }
