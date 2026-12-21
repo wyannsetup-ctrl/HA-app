@@ -432,9 +432,9 @@ fn device_detail(entity:&Value,domain:&str)->Option<String>{
     }
 }
 fn hsv_rgb(hue:f32,saturation:f32)->[u8;3]{
-    let c=saturation.clamp(0.0,1.0);let h=hue.rem_euclid(360.0)/60.0;let x=c*(1.0-(h.rem_euclid(2.0)-1.0).abs());
+    let c=saturation.clamp(0.0,1.0);let h=hue.rem_euclid(360.0)/60.0;let x=c*(1.0-(h.rem_euclid(2.0)-1.0).abs());let m=1.0-c;
     let (r,g,b)=match h as u32{0=>(c,x,0.0),1=>(x,c,0.0),2=>(0.0,c,x),3=>(0.0,x,c),4=>(x,0.0,c),_=>(c,0.0,x)};
-    [r,g,b].map(|v|(v*255.0).round() as u8)
+    [r+m,g+m,b+m].map(|v|(v.clamp(0.0,1.0)*255.0).round() as u8)
 }
 fn rgb_hsv(rgb:[u8;3])->(f32,f32){
     let [r,g,b]=rgb.map(|v|v as f32/255.0);let max=r.max(g).max(b);let min=r.min(g).min(b);let delta=max-min;
