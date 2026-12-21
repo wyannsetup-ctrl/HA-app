@@ -429,6 +429,31 @@ fn device_detail(entity:&Value,domain:&str)->Option<String>{
         _=>None,
     }
 }
+fn hsv_rgb(hue:f32,saturation:f32)->[u8;3]{
+    let c=saturation.clamp(0.0,1.0);let h=hue.rem_euclid(360.0)/60.0;let x=c*(1.0-(h.rem_euclid(2.0)-1.0).abs());
+    let (r,g,b)=match h as u32{0=>(c,x,0.0),1=>(x,c,0.0),2=>(0.0,c,x),3=>(0.0,x,c),4=>(x,0.0,c),_=>(c,0.0,x)};
+    [r,g,b].map(|v|(v*255.0).round() as u8)
+}
+fn rgb_hsv(rgb:[u8;3])->(f32,f32){
+    let [r,g,b]=rgb.map(|v|v as f32/255.0);let max=r.max(g).max(b);let min=r.min(g).min(b);let delta=max-min;
+    let hue=if delta==0.0{0.0}else if max==r{60.0*((g-b)/delta).rem_euclid(6.0)}else if max==g{60.0*((b-r)/delta+2.0)}else{60.0*((r-g)/delta+4.0)};
+    (hue,if max==0.0{0.0}else{delta/max})
+}
+fn paint_color_wheel(ui:&mut egui::Ui,rgb:&mut [u8;3]){
+    let size=156.0;let (rect,response)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::click_and_drag());
+    let center=rect.center();let radius=size*0.47;let painter=ui.painter_at(rect);
+    let mut mesh=egui::Mesh::default();let center_idx=mesh.vertices.len() as u32;mesh.colored_vertex(center,Color32::WHITE);
+    for i in 0..96{let a0=std::f32::consts::TAU*i as f32/96.0;let a1=std::f32::consts::TAU*(i+1) as f32/96.0;
+        let p0=center+Vec2::new(a0.cos(),a0.sin())*radius;let p1=center+Vec2::new(a1.cos(),a1.sin())*radius;
+        let c0=Color32::from_rgb(hsv_rgb(a0.to_degrees(),1.0)[0],hsv_rgb(a0.to_degrees(),1.0)[1],hsv_rgb(a0.to_degrees(),1.0)[2]);
+        let c1=Color32::from_rgb(hsv_rgb(a1.to_degrees(),1.0)[0],hsv_rgb(a1.to_degrees(),1.0)[1],hsv_rgb(a1.to_degrees(),1.0)[2]);
+        let i0=mesh.vertices.len() as u32;mesh.colored_vertex(p0,c0);let i1=mesh.vertices.len() as u32;mesh.colored_vertex(p1,c1);mesh.add_triangle(center_idx,i0,i1);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    if (response.dragged()||response.clicked())&&response.interact_pointer_pos().is_some(){let p=response.interact_pointer_pos().unwrap();let delta=p-center;let saturation=(delta.length()/radius).clamp(0.0,1.0);*rgb=hsv_rgb(delta.y.atan2(delta.x).to_degrees(),saturation);}
+    let (hue,saturation)=rgb_hsv(*rgb);let angle=hue.to_radians();let marker=center+Vec2::new(angle.cos(),angle.sin())*(radius*saturation);
+    painter.circle_filled(marker,7.0,Color32::WHITE);painter.circle_stroke(marker,7.0,Stroke::new(2.0_f32,BG));
+}
 
 fn stat_card(ui: &mut egui::Ui, label: &str, value: String, note: &str, color: Color32) {
     egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::same(18)).stroke(Stroke::new(1.0_f32,BORDER)).show(ui, |ui| {
@@ -922,7 +947,17 @@ impl eframe::App for HomeApp {
                                                 match domain.as_str(){
                                                     "light"=>{
                                                         if supports_brightness {ui.horizontal_wrapped(|ui|{ui.label("Luminosité");ui.add(egui::DragValue::new(&mut self.device_number_input).range(1.0..=100.0).speed(1.0).suffix(" %"));if ui.button("Appliquer").clicked(){commands.push(("turn_on".into(),json!({"brightness_pct":self.device_number_input.round()})));}});}
-                                                        if supports_rgb {ui.horizontal_wrapped(|ui|{ui.label("RVB");for value in &mut self.device_rgb_input {ui.add(egui::DragValue::new(value).range(0..=255).speed(1));}if ui.button("Appliquer couleur").clicked(){commands.push(("turn_on".into(),json!({"rgb_color":self.device_rgb_input})));}});}
+                                                        if supports_rgb {ui.horizontal(|ui|{
+                                                            paint_color_wheel(ui,&mut self.device_rgb_input);
+                                                            ui.add_space(8.0);
+                                                            ui.vertical(|ui|{
+                                                                ui.label(egui::RichText::new("COULEUR").size(9.0).strong().color(MUTED));
+                                                                ui.horizontal(|ui|{ui.label("R");ui.add(egui::DragValue::new(&mut self.device_rgb_input[0]).range(0..=255).speed(1));});
+                                                                ui.horizontal(|ui|{ui.label("V");ui.add(egui::DragValue::new(&mut self.device_rgb_input[1]).range(0..=255).speed(1));});
+                                                                ui.horizontal(|ui|{ui.label("B");ui.add(egui::DragValue::new(&mut self.device_rgb_input[2]).range(0..=255).speed(1));});
+                                                                if ui.button("Appliquer couleur").clicked(){commands.push(("turn_on".into(),json!({"rgb_color":self.device_rgb_input})));}
+                                                            });
+                                                        });}
                                                     },
                                                     "cover"=>{ui.horizontal_wrapped(|ui|{ui.label("Position");ui.add(egui::DragValue::new(&mut self.device_number_input).range(0.0..=100.0).speed(1.0).suffix(" %"));if ui.button("Appliquer").clicked(){commands.push(("set_cover_position".into(),json!({"position":self.device_number_input.round()})));}});},
                                                     "fan"=>{ui.horizontal_wrapped(|ui|{ui.label("Vitesse");ui.add(egui::DragValue::new(&mut self.device_number_input).range(0.0..=100.0).speed(1.0).suffix(" %"));if ui.button("Appliquer").clicked(){commands.push(("set_percentage".into(),json!({"percentage":self.device_number_input.round()})));}});},
