@@ -452,12 +452,17 @@ fn paint_color_wheel(ui:&mut egui::Ui,rgb:&mut [u8;3])->bool{
         let i0=mesh.vertices.len() as u32;mesh.colored_vertex(p0,c0);let i1=mesh.vertices.len() as u32;mesh.colored_vertex(p1,c1);mesh.add_triangle(center_idx,i0,i1);
     }
     painter.add(egui::Shape::mesh(mesh));
-    let selecting=(response.dragged()||response.clicked())||(response.hovered()&&ui.input(|input|input.pointer.button_down(egui::PointerButton::Primary)));
+    let pointer=ui.input(|input|input.pointer.interact_pos());
+    let pointer_event=ui.input(|input|input.pointer.button_pressed(egui::PointerButton::Primary)||input.pointer.button_down(egui::PointerButton::Primary)||input.pointer.button_released(egui::PointerButton::Primary));
+    let pointer_committed=ui.input(|input|input.pointer.button_released(egui::PointerButton::Primary));
     let mut inside=false;
-    if selecting {if let Some(p)=response.interact_pointer_pos(){let delta=p-center;if delta.length()<=radius{let saturation=(delta.length()/radius).clamp(0.0,1.0);*rgb=hsv_rgb(delta.y.atan2(delta.x).to_degrees(),saturation);inside=true;}}}
+    if let Some(p)=pointer.filter(|p|rect.contains(*p)) {
+        let delta=p-center;inside=delta.length()<=radius;
+        if inside&&pointer_event {let saturation=(delta.length()/radius).clamp(0.0,1.0);*rgb=hsv_rgb(delta.y.atan2(delta.x).to_degrees(),saturation);}
+    }
     let (hue,saturation)=rgb_hsv(*rgb);let angle=hue.to_radians();let marker=center+Vec2::new(angle.cos(),angle.sin())*(radius*saturation);
     painter.circle_filled(marker,7.0,Color32::WHITE);painter.circle_stroke(marker,7.0,Stroke::new(2.0_f32,BG));
-    inside&&(response.clicked()||response.drag_stopped())
+    inside&&(pointer_committed||response.clicked()||response.drag_stopped())
 }
 
 fn stat_card(ui: &mut egui::Ui, label: &str, value: String, note: &str, color: Color32) {
